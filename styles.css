@@ -297,5 +297,37 @@ body.selecting #toast{bottom:calc(190px + env(safe-area-inset-bottom))}
 .imp-hist-main b{font-weight:600;font-size:.92rem;word-break:break-word}
 .imp-hist-meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.76rem;color:var(--mute)}
 
+/* admin per-user AI toggle */
+.adm-subtools{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0 2px}
+.adm-subtools .link-btn{white-space:nowrap;font-size:.78rem}
+.adm-user-r{display:flex;align-items:center;gap:8px;flex:none}
+.ai-u-toggle{display:inline-flex;align-items:center;gap:5px;font-size:.72rem;font-weight:700;color:var(--mute);cursor:pointer}
+.switch.sm{width:34px;height:20px}
+.switch.sm span::after{top:2px;left:2px;width:16px;height:16px}
+.switch.sm input:checked + span::after{transform:translateX(14px)}
+
+/* Gemini AI insights card */
+.ai-card{display:grid;gap:12px}
+.ai-card h3{margin-bottom:0}
+.ai-range{display:grid;gap:10px;padding:12px;border-radius:14px;background:var(--bg);border:1px solid var(--line)}
+.ai-range-pick{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ai-range-pick input{background:var(--card);padding:8px 10px;font-size:.86rem}
+.ai-range .chips button.active{color:var(--pri);border-color:var(--pri);background:var(--soft)}
+.ai-controls{display:grid;gap:10px}
+.ai-controls input{padding:10px 12px;font-size:.88rem}
+.ai-actions{align-items:center}
+.ai-actions .btn:first-child{flex:1}
+.ai-res{display:grid;gap:12px;padding-top:12px;border-top:1px solid var(--line)}
+.ai-answer{background:color-mix(in srgb,var(--pri) 11%,transparent);border:1px solid color-mix(in srgb,var(--pri) 28%,transparent);border-radius:14px;padding:11px 13px;font-size:.88rem}
+.ai-answer b{display:block;font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:var(--pri);margin-bottom:4px}
+.ai-headline{background:var(--soft);border-radius:14px;padding:12px 14px;font-size:.9rem;line-height:1.5}
+.ai-sec{display:grid;gap:6px}
+.ai-sec h4{font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--mute);font-weight:700}
+.ai-sec ul{margin:0;padding-left:18px;display:grid;gap:5px;font-size:.88rem;line-height:1.45}
+.ai-sec.warn h4{color:#b45309}
+[data-theme=dark] .ai-sec.warn h4{color:#fbbf24}
+.ai-sec.good h4{color:var(--in)}
+.ai-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px dashed var(--line);font-size:.74rem;color:var(--mute)}
+
 
 

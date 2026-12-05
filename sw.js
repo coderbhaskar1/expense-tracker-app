@@ -1,6 +1,6 @@
 // Service worker: caches the app shell for instant loads & offline start.
 // Bump VERSION whenever you deploy changes to force clients to refresh.
-const VERSION = 'et-v8';
+const VERSION = 'et-v9';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'importer.js', 'config.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

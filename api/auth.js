@@ -1,8 +1,9 @@
 import {
   ADMIN_EMAILS, CLIENT_ID, SESSION_COOKIE, SESSION_MAX_AGE,
-  checkAccess, clearSessionCookie, isEnvDisabled, isPersistentAuthConfigured,
-  isStorageConfigured, json, openSession, parseCookie, readAllowlist,
-  readBody, sealSession, setSessionCookie, verifyGoogleToken
+  checkAccess, checkGeminiAccess, clearSessionCookie, isEnvDisabled,
+  isGeminiConfigured, isPersistentAuthConfigured, isStorageConfigured,
+  json, openSession, parseCookie, readAllowlist, readBody, sealSession,
+  setSessionCookie, verifyGoogleToken
 } from './_lib.js';
 
 async function exchangeGoogleToken(params) {
@@ -28,7 +29,8 @@ export default async function handler(req, res) {
     return json(res, 200, {
       persistent: isPersistentAuthConfigured(),
       allowlistConfigured: isStorageConfigured(),
-      allowlistEnvDisabled: isEnvDisabled()
+      allowlistEnvDisabled: isEnvDisabled(),
+      geminiConfigured: isGeminiConfigured()
     });
   }
 
@@ -73,6 +75,7 @@ export default async function handler(req, res) {
         fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(tok.access_token), { method: 'POST' }).catch(() => {});
         return json(res, 403, { error: 'not_allowed', email });
       }
+      const { geminiAllowed, geminiConfigured } = checkGeminiAccess(email, allowlist);
 
       const exp = Date.now() + SESSION_MAX_AGE * 1000;
       const persisted = Boolean(remember && tok.refresh_token);
@@ -88,15 +91,20 @@ export default async function handler(req, res) {
         email,
         allowed: true,
         isAdmin,
+        geminiAllowed,
+        geminiConfigured,
         persisted,
         sessionExp: persisted ? exp : null,
         allowlist: isAdmin ? {
           enabled: allowlist.enabled,
           users: allowlist.users,
+          gemini: allowlist.gemini,
+          geminiAllowed,
+          geminiConfigured,
           envDisabled: allowlist.envDisabled,
           storageConfigured: allowlist.storageConfigured,
           adminEmails: ADMIN_EMAILS
-        } : { enabled: allowlist.enabled }
+        } : { enabled: allowlist.enabled, geminiAllowed, geminiConfigured }
       });
     }
 
@@ -127,6 +135,7 @@ export default async function handler(req, res) {
         clearSessionCookie(req, res);
         return json(res, 403, { error: 'not_allowed', email });
       }
+      const { geminiAllowed, geminiConfigured } = checkGeminiAccess(email, allowlist);
 
       // If Google rotated the refresh token, keep the original 30-day session deadline.
       if (tok.refresh_token && tok.refresh_token !== sess.rt) {
@@ -140,15 +149,20 @@ export default async function handler(req, res) {
         email,
         allowed: true,
         isAdmin,
+        geminiAllowed,
+        geminiConfigured,
         persisted: true,
         sessionExp: sess.exp,
         allowlist: isAdmin ? {
           enabled: allowlist.enabled,
           users: allowlist.users,
+          gemini: allowlist.gemini,
+          geminiAllowed,
+          geminiConfigured,
           envDisabled: allowlist.envDisabled,
           storageConfigured: allowlist.storageConfigured,
           adminEmails: ADMIN_EMAILS
-        } : { enabled: allowlist.enabled }
+        } : { enabled: allowlist.enabled, geminiAllowed, geminiConfigured }
       });
     }
 

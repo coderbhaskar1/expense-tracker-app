@@ -17,6 +17,8 @@ let cacheExp = 0;
 export const isEnvDisabled = () => ['1', 'true', 'yes'].includes(String(process.env.ALLOWLIST_DISABLED || '').toLowerCase());
 export const isStorageConfigured = () => Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
 export const isPersistentAuthConfigured = () => Boolean(process.env.GOOGLE_CLIENT_SECRET);
+export const isGeminiConfigured = () => Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+export const getGeminiModel = () => String(process.env.GEMINI_MODEL || 'gemini-flash-latest').trim() || 'gemini-flash-latest';
 export const isAdminEmail = email => Boolean(email) && ADMIN_EMAILS.includes(normalizeEmail(email));
 
 export function json(res, status, body) {
@@ -60,10 +62,27 @@ function normalizeList(raw) {
     const n = normalizeEmail(e);
     if (isValidEmail(n)) set.add(n);
   }
-  const hasUsers = set.size > 0;
+  const users = [...set].sort();
+  const hasUsers = users.length > 0;
+  const rawGem = raw?.gemini;
+  const gemSet = new Set();
+  if (rawGem && Array.isArray(rawGem.users)) {
+    for (const e of rawGem.users) {
+      const n = normalizeEmail(e);
+      if (isValidEmail(n) && set.has(n)) gemSet.add(n);
+    }
+  } else {
+    // First-time migration for existing blobs: pre-authorize admin accounts individually
+    // while keeping the global Gemini switch off until explicitly enabled by an admin.
+    for (const e of ADMIN_EMAILS) if (isValidEmail(e)) gemSet.add(e);
+  }
   return {
     enabled: hasUsers && raw?.enabled !== false,
-    users: [...set].sort(),
+    users,
+    gemini: {
+      enabled: Boolean(rawGem?.enabled),
+      users: [...gemSet].sort()
+    },
     updatedAt: raw?.updatedAt || null
   };
 }
@@ -72,8 +91,9 @@ function normalizeList(raw) {
 export async function readAllowlist({ fresh = false } = {}) {
   const envDisabled = isEnvDisabled();
   const storageConfigured = isStorageConfigured();
-  if (envDisabled) return { enabled: false, users: [...ADMIN_EMAILS], envDisabled: true, storageConfigured };
-  if (!storageConfigured) return { enabled: false, users: [...ADMIN_EMAILS], envDisabled: false, storageConfigured: false };
+  const emptyGem = { enabled: false, users: [] };
+  if (envDisabled) return { enabled: false, users: [...ADMIN_EMAILS], gemini: emptyGem, envDisabled: true, storageConfigured };
+  if (!storageConfigured) return { enabled: false, users: [...ADMIN_EMAILS], gemini: emptyGem, envDisabled: false, storageConfigured: false };
 
   if (!fresh && cache && Date.now() < cacheExp) {
     return { ...cache, envDisabled: false, storageConfigured: true };
@@ -114,6 +134,22 @@ export function checkAccess(email, allowlist) {
   const isAdmin = isAdminEmail(email);
   const allowed = isAdmin || !allowlist.enabled || allowlist.users.includes(email);
   return { allowed, isAdmin };
+}
+
+export function checkGeminiAccess(email, allowlist) {
+  const norm = normalizeEmail(email);
+  const { allowed } = checkAccess(norm, allowlist);
+  const geminiConfigured = isGeminiConfigured();
+  const geminiAllowed = Boolean(
+    allowed &&
+    geminiConfigured &&
+    allowlist?.storageConfigured &&
+    !allowlist?.envDisabled &&
+    allowlist?.gemini?.enabled &&
+    Array.isArray(allowlist?.gemini?.users) &&
+    allowlist.gemini.users.includes(norm)
+  );
+  return { geminiAllowed, geminiConfigured };
 }
 
 /* ---------- Encrypted HttpOnly session cookie (AES-256-GCM) ---------- */

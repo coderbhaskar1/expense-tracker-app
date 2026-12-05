@@ -14,13 +14,13 @@ scope — the app can only touch files it created).
 - Import from a **Google Pay** statement (PDF), **PhonePe** statement (CSV), or **Money Manager** export (Excel `.xlsx`),
   with a review step, automatic category matching/creation, duplicate detection (re-importing the same file is safe), and an **Import history** log in **Manage** where you can select one or multiple past imports and **Undo** them cleanly
 - Month view with previous/next arrows and a month picker
-- Analytics: interactive category donut (expense or income) — tap the pie chart to open a larger **breakdown view** highlighting your largest category and each category's exact contribution to total spend — plus change per category vs the previous month,
+- Analytics: interactive category donut (expense or income) — tap the pie chart to open a larger **breakdown view** highlighting your largest category and each category's exact contribution to total spend — plus optional **Gemini AI Insights** (single month or 2–12 month range with optional custom question), change per category vs the previous month,
   12-month income-vs-expense histogram, and a daily spending histogram
 - Compare any two months (e.g. Jan 2026 vs Jan 2025), with % change per category
 - Light and dark themes
 - Installable on phones (PWA) with instant cached startup and optional **30-day persistent login**
-- **Admin mode** (configured via `ADMIN_EMAIL` env var in Vercel) to allowlist/remove users directly inside the app and toggle the allowlist on/off
-- Fast & lightweight: plain HTML, CSS, and JS on the frontend (pdf.js loads from CDN only when importing a PDF), plus two tiny Vercel Functions in `api/`
+- **Admin mode** (configured via `ADMIN_EMAIL` env var in Vercel) to allowlist/remove users, toggle allowlist enforcement on/off, and control **Gemini AI access** both globally (for all users) and per individual user
+- Fast & lightweight: plain HTML, CSS, and JS on the frontend (pdf.js loads from CDN only when importing a PDF), plus three tiny Vercel Functions in `api/`
 
 ---
 
@@ -37,7 +37,7 @@ scope — the app can only touch files it created).
 
 ---
 
-## Vercel Setup: Environment Variables, Admin Allowlist & 30-Day PWA Login
+## Vercel Setup: Environment Variables, Admin Allowlist, Gemini AI & 30-Day PWA Login
 
 All features stay **\$0 on the Vercel Hobby plan** (non-commercial personal use).
 
@@ -47,10 +47,12 @@ Go to your Vercel project → **Settings → Environment Variables** and configu
 | Variable | Required? | Purpose |
 |---|---|---|
 | `ADMIN_EMAIL` | **Required for Admin mode** | Your admin Google email (supports comma-separated emails, e.g. `you@gmail.com` or `a@gmail.com,b@gmail.com`). Only matching accounts see **Manage → Admin · Allowlist**. |
-| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | **Auto-added by Vercel** | Created automatically when you connect a **Private Blob** store in **Vercel → Storage**. Stores the private `allowlist.json`. |
+| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | **Auto-added by Vercel** | Created automatically when you connect a **Private Blob** store in **Vercel → Storage**. Stores the private `allowlist.json` (including Gemini AI access settings). |
+| `GEMINI_API_KEY` | **Required for Gemini AI Insights** | Your Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey). Kept strictly server-side in `api/gemini.js`. |
+| `GEMINI_MODEL` | Optional | Overrides the default Gemini model (`gemini-flash-latest`) used by `api/gemini.js`. |
 | `GOOGLE_CLIENT_SECRET` | **Required for 30-day PWA login** | Your Google OAuth Web Client secret (from Google Cloud Console → Clients). Enables encrypted 30-day `HttpOnly` session cookies so the installed PWA stays signed in for a month. |
 | `SESSION_SECRET` | Optional | Any long random string used to AES-256-GCM encrypt the 30-day session cookie (if omitted, a key is derived from `GOOGLE_CLIENT_SECRET`). |
-| `ALLOWLIST_DISABLED` | Optional (emergency kill switch) | Set to `1` (or `true`) and redeploy to force-disable the Vercel allowlist with **0 Blob reads**. Remove it to re-enable. |
+| `ALLOWLIST_DISABLED` | Optional (emergency kill switch) | Set to `1` (or `true`) and redeploy to force-disable the Vercel allowlist and Gemini AI with **0 Blob reads**. Remove it to re-enable. |
 | `GOOGLE_CLIENT_ID` | Optional | Overrides the default OAuth Client ID used by `api/auth.js` if you switch Google Cloud projects. |
 
 > **Important:** After adding or changing any Environment Variable in Vercel, trigger a **Redeploy** (**Deployments → ⋯ → Redeploy**) so the serverless functions pick up the new values.
@@ -62,7 +64,15 @@ Go to your Vercel project → **Settings → Environment Variables** and configu
 4. Redeploy once (**Deployments → ⋯ → Redeploy**).
 5. Sign in with your admin Gmail account and open **Manage → Admin · Allowlist** to add/remove Gmail accounts or toggle enforcement on/off.
 
-### 2. Enable 30-Day Persistent Login (for the Installed PWA)
+### 2. Enable Gemini AI Expense Analysis (Analytics View)
+1. In Vercel → **Settings → Environment Variables**, add `GEMINI_API_KEY` with your Google AI Studio API key (and optionally `GEMINI_MODEL` if you want a specific model instead of `gemini-flash-latest`).
+2. Redeploy once.
+3. Open **Manage → Admin · Allowlist**:
+   - Flip **Gemini AI analysis** ON (master switch for all users; turning it OFF immediately disables Gemini for everyone).
+   - Toggle the individual **AI** switch on each allowlisted user row (or use **Enable all** / **Disable all**) to control exactly who can use Gemini.
+4. **Quota protection:** Gemini access is checked both client-side (the AI card is hidden for non-allowlisted users so they make **0** `/api/gemini` calls, and generated reports are cached per period in the browser) and server-side inside `api/gemini.js` (Google token + allowlist verification before any Gemini API call).
+
+### 3. Enable 30-Day Persistent Login (for the Installed PWA)
 Without `GOOGLE_CLIENT_SECRET`, the app still caches your 1-hour Google access token and data snapshot in the PWA (so closing/reopening within an hour is instant), and asks you to tap *Continue* after 1 hour.
 
 To stay signed in for **30 days** automatically in the installed PWA:

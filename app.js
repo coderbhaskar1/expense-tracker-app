@@ -31,8 +31,9 @@ const state = {
   cats: [], txs: [], imports: [], month: ym(new Date()), view: 'overview', pieType: 'output',
   cmpA: null, cmpB: null, selecting: false, sel: new Set(),
   filterCat: '', groupBy: 'date', sortAsc: false, impSel: new Set(), pieFocus: null,
-  isAdmin: false, persisted: false, sessionExp: 0, admin: null,
-  serverCaps: { persistent: false, allowlistConfigured: false, allowlistEnvDisabled: false }
+  aiMode: 'single', aiFrom: null, aiTo: null, aiBusy: false, aiCache: new Map(),
+  isAdmin: false, geminiAllowed: false, geminiConfigured: false, persisted: false, sessionExp: 0, admin: null,
+  serverCaps: { persistent: false, allowlistConfigured: false, allowlistEnvDisabled: false, geminiConfigured: false }
 };
 let tokenClient, codeClient, deferredInstall, refreshPromise = null;
 
@@ -57,7 +58,8 @@ function applyTheme(t) {
 function saveTokenCache() {
   const rec = JSON.stringify({
     token: state.token, exp: state.exp, email: state.email,
-    isAdmin: state.isAdmin, persisted: state.persisted, sessionExp: state.sessionExp
+    isAdmin: state.isAdmin, geminiAllowed: state.geminiAllowed, geminiConfigured: state.geminiConfigured,
+    persisted: state.persisted, sessionExp: state.sessionExp
   });
   try {
     if (state.persisted || isPWA()) { localStorage.setItem(TOKEN_KEY, rec); sessionStorage.removeItem(TOKEN_KEY); }
@@ -103,15 +105,33 @@ function loadDataCache(email) {
 }
 
 /* ---------- Allowlist & Admin API ---------- */
+function saveAllowCache() {
+  if (!state.email) return;
+  try {
+    sessionStorage.setItem(ALLOW_KEY, JSON.stringify({
+      email: state.email,
+      isAdmin: state.isAdmin,
+      geminiAllowed: state.geminiAllowed,
+      geminiConfigured: state.geminiConfigured,
+      exp: Date.now() + 10 * 60 * 1000
+    }));
+  } catch { }
+}
 async function verifyAllowlist(token, { fresh = false } = {}) {
   if (window.ALLOWLIST_ENABLED === false) {
-    return { allowed: true, isAdmin: false, bypass: true };
+    return { allowed: true, isAdmin: false, geminiAllowed: false, geminiConfigured: false, bypass: true };
   }
   if (!fresh && state.email) {
     try {
       const c = JSON.parse(sessionStorage.getItem(ALLOW_KEY) || 'null');
       if (c && c.email === state.email && c.exp > Date.now() && (!c.isAdmin || state.admin)) {
-        return { allowed: true, isAdmin: c.isAdmin, cached: true };
+        return {
+          allowed: true,
+          isAdmin: c.isAdmin,
+          geminiAllowed: Boolean(c.geminiAllowed),
+          geminiConfigured: Boolean(c.geminiConfigured),
+          cached: true
+        };
       }
     } catch { }
   }
@@ -122,15 +142,18 @@ async function verifyAllowlist(token, { fresh = false } = {}) {
       credentials: 'same-origin'
     });
   } catch {
-    return { allowed: true, isAdmin: false, unavailable: true };
+    return { allowed: true, isAdmin: false, geminiAllowed: false, geminiConfigured: false, unavailable: true };
   }
-  if (r.status === 404 || r.status === 405) return { allowed: true, isAdmin: false, unavailable: true };
+  if (r.status === 404 || r.status === 405) return { allowed: true, isAdmin: false, geminiAllowed: false, geminiConfigured: false, unavailable: true };
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) throw new Error('Session expired. Please sign in again.');
   if (!r.ok) throw new Error(d.error || 'Could not check allowlist');
   if (d.isAdmin) state.admin = d;
+  state.geminiAllowed = Boolean(d.geminiAllowed);
+  state.geminiConfigured = Boolean(d.geminiConfigured);
   if (d.allowed && state.email) {
-    try { sessionStorage.setItem(ALLOW_KEY, JSON.stringify({ email: state.email, isAdmin: Boolean(d.isAdmin), exp: Date.now() + 10 * 60 * 1000 })); } catch { }
+    state.isAdmin = Boolean(d.isAdmin);
+    saveAllowCache();
   }
   return d;
 }
@@ -148,7 +171,17 @@ async function adminApi(method, body) {
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) { sessionExpired(); throw new Error('Session expired. Please sign in again.'); }
   if (!r.ok) throw new Error(d.error || 'Admin request failed');
-  state.admin = { ...(state.admin || {}), enabled: d.enabled, users: d.users };
+  state.admin = {
+    ...(state.admin || {}),
+    enabled: d.enabled,
+    users: d.users,
+    gemini: d.gemini || state.admin?.gemini,
+    geminiConfigured: d.geminiConfigured ?? state.admin?.geminiConfigured
+  };
+  if (typeof d.geminiAllowed === 'boolean') state.geminiAllowed = d.geminiAllowed;
+  if (typeof d.geminiConfigured === 'boolean') state.geminiConfigured = d.geminiConfigured;
+  saveTokenCache();
+  saveAllowCache();
   return d;
 }
 
@@ -157,8 +190,11 @@ function handleAccessDenied(email) {
   if (state.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(state.token, () => {});
   clearTokenCache();
   if (email) try { localStorage.removeItem('et_cache:' + email); } catch { }
-  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], imports: [], filterCat: '', isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
-  state.impSel.clear();
+  Object.assign(state, {
+    token: null, exp: 0, sheetId: null, txs: [], cats: [], imports: [], filterCat: '',
+    isAdmin: false, geminiAllowed: false, geminiConfigured: false, admin: null, persisted: false, sessionExp: 0
+  });
+  state.impSel.clear(); state.aiCache.clear();
   showApp(false);
   $('loginMsg').textContent = `Access restricted for ${bad}. Ask the admin to allowlist your email.`;
 }
@@ -196,15 +232,17 @@ async function refreshPersistentSession() {
       const d = await r.json();
       state.token = d.access_token;
       state.exp = Date.now() + ((d.expires_in || 3600) - 60) * 1000;
-      if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.filterCat = ''; }
+      if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.aiCache.clear(); state.filterCat = ''; }
       state.email = d.email || state.email;
       localStorage.lastEmail = state.email;
       state.isAdmin = Boolean(d.isAdmin);
+      state.geminiAllowed = Boolean(d.geminiAllowed);
+      state.geminiConfigured = Boolean(d.geminiConfigured);
       state.persisted = true;
       state.sessionExp = d.sessionExp || 0;
       if (d.isAdmin && d.allowlist) state.admin = { ...d.allowlist, allowed: true, isAdmin: true };
       saveTokenCache();
-      try { sessionStorage.setItem(ALLOW_KEY, JSON.stringify({ email: state.email, isAdmin: state.isAdmin, exp: Date.now() + 10 * 60 * 1000 })); } catch { }
+      saveAllowCache();
       return true;
     } catch {
       return false;
@@ -220,7 +258,10 @@ async function restoreSession() {
   if (cached?.token && cached.exp > Date.now() + 60_000 && cached.email) {
     Object.assign(state, {
       token: cached.token, exp: cached.exp, email: cached.email,
-      isAdmin: Boolean(cached.isAdmin), persisted: Boolean(cached.persisted), sessionExp: cached.sessionExp || 0
+      isAdmin: Boolean(cached.isAdmin),
+      geminiAllowed: Boolean(cached.geminiAllowed),
+      geminiConfigured: Boolean(cached.geminiConfigured),
+      persisted: Boolean(cached.persisted), sessionExp: cached.sessionExp || 0
     });
     const hadCache = loadDataCache(state.email);
     showApp(true);
@@ -230,6 +271,9 @@ async function restoreSession() {
       const check = await verifyAllowlist(state.token);
       if (!check.allowed) { handleAccessDenied(state.email); return; }
       state.isAdmin = Boolean(check.isAdmin || state.isAdmin);
+      state.geminiAllowed = Boolean(check.geminiAllowed);
+      state.geminiConfigured = Boolean(check.geminiConfigured);
+      saveTokenCache();
       if (!state.sheetId) await ensureSheet();
       await load();
     } catch (e) {
@@ -315,28 +359,32 @@ async function onToken(r) {
   try {
     const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + access_token } }).then(x => x.json());
     const email = (u.email || state.email || '').toLowerCase();
-    if (email && email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.filterCat = ''; }
+    if (email && email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.aiCache.clear(); state.filterCat = ''; }
     state.token = access_token; state.exp = Date.now() + (expires_in - 60) * 1000; state.email = email;
     const check = await verifyAllowlist(access_token, { fresh: true });
     if (!check.allowed) { handleAccessDenied(email); return; }
     await finishSignIn({
       access_token, expires_in, email, isAdmin: Boolean(check.isAdmin),
+      geminiAllowed: Boolean(check.geminiAllowed), geminiConfigured: Boolean(check.geminiConfigured),
       persisted: false, sessionExp: 0, allowlist: check.isAdmin ? check : null
     });
   } catch (e) { toast(e.message, true); }
   finally { loading(false); }
 }
 async function finishSignIn(d) {
-  if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.filterCat = ''; }
+  if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.aiCache.clear(); state.filterCat = ''; }
   state.token = d.access_token;
   state.exp = Date.now() + ((d.expires_in || 3600) - 60) * 1000;
   state.email = d.email || state.email;
   localStorage.lastEmail = state.email;
   state.isAdmin = Boolean(d.isAdmin);
+  state.geminiAllowed = Boolean(d.geminiAllowed);
+  state.geminiConfigured = Boolean(d.geminiConfigured);
   state.persisted = Boolean(d.persisted);
   state.sessionExp = d.sessionExp || 0;
   if (d.isAdmin && d.allowlist) state.admin = { ...d.allowlist, allowed: true, isAdmin: true };
   saveTokenCache();
+  saveAllowCache();
   loadDataCache(state.email);
   showApp(true);
   if (!state.sheetId) await ensureSheet();
@@ -361,8 +409,11 @@ function signOut() {
   if (state.email) try { localStorage.removeItem('et_cache:' + state.email); } catch { }
   clearTokenCache();
   fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ action: 'logout' }) }).catch(() => {});
-  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], imports: [], filterCat: '', selecting: false, isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
-  state.sel.clear(); state.impSel.clear();
+  Object.assign(state, {
+    token: null, exp: 0, sheetId: null, txs: [], cats: [], imports: [], filterCat: '',
+    selecting: false, isAdmin: false, geminiAllowed: false, geminiConfigured: false, admin: null, persisted: false, sessionExp: 0
+  });
+  state.sel.clear(); state.impSel.clear(); state.aiCache.clear();
   localStorage.removeItem('lastEmail'); state.email = '';
   $('signin').textContent = 'Sign in with Google'; $('otherAcct').classList.add('hidden'); $('loginMsg').textContent = '';
   showApp(false);
@@ -663,7 +714,275 @@ function renderAnalytics() {
     label: (i === 0 || (i + 1) % 5 === 0) ? i + 1 : '', cls: `${m}-${p2(i + 1)}` === td ? 'today' : '',
     vals: [{ v, title: `${i + 1} ${monthName(m, 1)}: ${fmt(v)}` }]
   })));
+  renderAiCard();
   if ($('pieDialog').open) renderPieModal();
+}
+
+/* ---------- Gemini AI Analysis ---------- */
+function monthsBetween(from, to) {
+  if (!validMonth(from) || !validMonth(to) || from > to) return [];
+  const out = [];
+  let cur = from;
+  while (cur <= to && out.length <= 24) {
+    out.push(cur);
+    if (cur === to) break;
+    cur = shiftMonth(cur, 1);
+  }
+  return out;
+}
+function aiSelection() {
+  if (state.aiMode === 'single') {
+    const months = [state.month];
+    return { months, valid: true, error: '', label: monthName(state.month) };
+  }
+  if (!validMonth(state.aiTo)) state.aiTo = state.month;
+  if (!validMonth(state.aiFrom)) state.aiFrom = shiftMonth(state.aiTo, -2);
+  if (state.aiFrom > state.aiTo) {
+    return { months: [], valid: false, error: '"From" month must be earlier than "To" month.', label: '' };
+  }
+  const months = monthsBetween(state.aiFrom, state.aiTo);
+  if (months.length < 2) {
+    return { months, valid: false, error: 'Pick at least 2 months for multi-month analysis (use "This month" for 1 month).', label: '' };
+  }
+  if (months.length > 12) {
+    return { months, valid: false, error: `Maximum 12 months per analysis (${months.length} selected).`, label: '' };
+  }
+  return {
+    months,
+    valid: true,
+    error: '',
+    label: `${monthName(months[0], 1)} – ${monthName(months[months.length - 1], 1)} (${months.length} mo)`
+  };
+}
+function buildAiSummary(months) {
+  const monthSet = new Set(months);
+  const txs = state.txs.filter(t => monthSet.has(t.date.slice(0, 7)));
+  const overall = totals(txs);
+  const round2 = n => Math.round(n * 100) / 100;
+  const savingsRate = overall.inc > 0 ? round2((overall.bal / overall.inc) * 100) : null;
+
+  // Overall category breakdown (expenses & income)
+  const expCats = new Map(), incCats = new Map(), merchants = new Map();
+  for (const t of txs) {
+    const target = t.type === 'input' ? incCats : expCats;
+    const cur = target.get(t.cat) || { category: t.cat, total: 0, count: 0 };
+    cur.total += t.amt; cur.count++;
+    target.set(t.cat, cur);
+    if (t.type === 'output' && t.note) {
+      const key = t.note.trim().slice(0, 48);
+      const m = merchants.get(key.toLowerCase()) || { name: key, category: t.cat, total: 0, count: 0 };
+      m.total += t.amt; m.count++;
+      merchants.set(key.toLowerCase(), m);
+    }
+  }
+  const topExpenseCategories = [...expCats.values()]
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 15)
+    .map(c => ({
+      category: c.category,
+      total: round2(c.total),
+      pctOfExpense: overall.exp > 0 ? round2((c.total / overall.exp) * 100) : 0,
+      count: c.count,
+      avgPerTx: round2(c.total / c.count)
+    }));
+  const topIncomeCategories = [...incCats.values()]
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 8)
+    .map(c => ({ category: c.category, total: round2(c.total), count: c.count }));
+  const topMerchants = [...merchants.values()]
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 15)
+    .map(m => ({ name: m.name, category: m.category, total: round2(m.total), count: m.count }));
+  const largestExpenses = txs
+    .filter(t => t.type === 'output')
+    .sort((a, b) => b.amt - a.amt)
+    .slice(0, months.length > 1 ? 18 : 12)
+    .map(t => ({ date: t.date, category: t.cat, amount: round2(t.amt), note: (t.note || '').slice(0, 60) }));
+
+  const summary = {
+    months,
+    txCount: txs.length,
+    totals: { income: round2(overall.inc), expense: round2(overall.exp), balance: round2(overall.bal), savingsRatePct: savingsRate },
+    expenseCategories: topExpenseCategories,
+    incomeCategories: topIncomeCategories,
+    topMerchants,
+    largestExpenses
+  };
+
+  if (months.length === 1) {
+    const prevM = shiftMonth(months[0], -1);
+    const prevList = monthTx(prevM);
+    if (prevList.length) {
+      const pt = totals(prevList);
+      summary.previousMonth = {
+        month: prevM,
+        income: round2(pt.inc),
+        expense: round2(pt.exp),
+        balance: round2(pt.bal),
+        expenseChangePct: pt.exp > 0 ? round2(((overall.exp - pt.exp) / pt.exp) * 100) : null
+      };
+    }
+  } else {
+    summary.avgMonthlyExpense = round2(overall.exp / months.length);
+    summary.avgMonthlyIncome = round2(overall.inc / months.length);
+    summary.monthlyBreakdown = months.map(mo => {
+      const ml = monthTx(mo);
+      const mt = totals(ml);
+      const topCats = [...byCat(ml, 'output')].sort((a, b) => b[1] - a[1]).slice(0, 5)
+        .map(([category, total]) => ({ category, total: round2(total) }));
+      return { month: mo, income: round2(mt.inc), expense: round2(mt.exp), balance: round2(mt.bal), txCount: ml.length, topExpenseCategories: topCats };
+    });
+  }
+  return { summary, txCount: txs.length, expTotal: overall.exp, incTotal: overall.inc };
+}
+function aiCacheKey(months, question, txCount, expTotal, incTotal) {
+  return `${months.join(',')}|${question.trim().toLowerCase()}|${txCount}|${Math.round(expTotal * 100)}|${Math.round(incTotal * 100)}`;
+}
+function renderAiResult(entry) {
+  const box = $('aiResult');
+  if (!entry) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    $('aiClearBtn').classList.add('hidden');
+    return;
+  }
+  const a = entry.analysis || {};
+  const listHtml = (title, items, cls = '') => items?.length
+    ? `<div class="ai-sec ${cls}"><h4>${title}</h4><ul>${items.map(s => `<li>${esc(s)}</li>`).join('')}</ul></div>`
+    : '';
+  box.innerHTML = `
+    ${a.answer ? `<div class="ai-answer"><b>Answer</b>${esc(a.answer)}</div>` : ''}
+    ${a.headline ? `<div class="ai-headline">${esc(a.headline)}</div>` : ''}
+    ${listHtml('Key highlights', a.highlights)}
+    ${listHtml('Watchouts & spikes', a.watchouts, 'warn')}
+    ${listHtml('Ways to save', a.suggestions, 'good')}
+    <div class="ai-foot">
+      <span>Gemini · ${esc(entry.periodLabel)}</span>
+      <button type="button" class="link-btn" data-ai-regen="1">Regenerate</button>
+    </div>`;
+  box.classList.remove('hidden');
+  $('aiClearBtn').classList.remove('hidden');
+}
+function renderAiCard() {
+  const card = $('aiCard');
+  // Client-side gate: hidden when not allowlisted so unauthorized users never invoke /api/gemini.
+  const canUse = Boolean(state.geminiAllowed && state.geminiConfigured);
+  card.classList.toggle('hidden', !canUse);
+  if (!canUse) return;
+
+  const modeRadio = document.querySelector(`input[name=aiMode][value=${state.aiMode}]`);
+  if (modeRadio) modeRadio.checked = true;
+  $('aiRangeBox').classList.toggle('hidden', state.aiMode !== 'multi');
+
+  const sel = aiSelection();
+  $('aiPeriodTag').textContent = sel.valid ? sel.label : '';
+
+  let txCount = 0, expTotal = 0, incTotal = 0;
+  if (sel.valid) {
+    const monthSet = new Set(sel.months);
+    const list = state.txs.filter(t => monthSet.has(t.date.slice(0, 7)));
+    txCount = list.length;
+    const t = totals(list);
+    expTotal = t.exp; incTotal = t.inc;
+  }
+
+  if (state.aiMode === 'multi') {
+    $('aiFrom').value = state.aiFrom || '';
+    $('aiTo').value = state.aiTo || '';
+    $('aiPresets').querySelectorAll('button[data-m]').forEach(btn => {
+      const n = +btn.dataset.m;
+      btn.classList.toggle('active', state.aiTo === state.month && state.aiFrom === shiftMonth(state.month, -(n - 1)));
+    });
+    const info = $('aiRangeInfo');
+    if (!sel.valid) {
+      info.textContent = sel.error;
+      info.className = 'small out';
+    } else {
+      info.textContent = `${sel.label} · ${txCount} transaction${txCount === 1 ? '' : 's'}`;
+      info.className = 'small muted';
+    }
+  }
+
+  const runBtn = $('aiRunBtn');
+  if (state.aiBusy) {
+    runBtn.disabled = true;
+    runBtn.textContent = 'Analyzing with Gemini…';
+  } else if (!sel.valid) {
+    runBtn.disabled = true;
+    runBtn.textContent = 'Select 2–12 months';
+  } else if (!txCount) {
+    runBtn.disabled = true;
+    runBtn.textContent = 'No transactions to analyze';
+  } else {
+    runBtn.disabled = false;
+    runBtn.textContent = state.aiMode === 'single'
+      ? `Analyze ${monthName(state.month)}`
+      : `Analyze ${sel.months.length} months`;
+  }
+
+  if (!state.aiBusy) {
+    const q = $('aiQuestion').value || '';
+    const cached = sel.valid && txCount ? state.aiCache.get(aiCacheKey(sel.months, q, txCount, expTotal, incTotal)) : null;
+    renderAiResult(cached || null);
+  }
+}
+async function runGeminiAnalysis(forceFresh = false) {
+  if (state.aiBusy) return;
+  if (!state.geminiAllowed || !state.geminiConfigured) {
+    toast('Gemini access is not enabled for your account.', true);
+    return;
+  }
+  const sel = aiSelection();
+  if (!sel.valid) return toast(sel.error, true);
+  const { summary, txCount, expTotal, incTotal } = buildAiSummary(sel.months);
+  if (!txCount) return toast('No transactions recorded for this period.', true);
+
+  const question = ($('aiQuestion').value || '').trim().slice(0, 300);
+  const key = aiCacheKey(sel.months, question, txCount, expTotal, incTotal);
+  if (!forceFresh && state.aiCache.has(key)) {
+    renderAiResult(state.aiCache.get(key));
+    return;
+  }
+
+  if (!state.token || Date.now() > state.exp) {
+    const ok = await refreshPersistentSession();
+    if (!ok) { sessionExpired(); return; }
+  }
+
+  state.aiBusy = true;
+  renderAiCard();
+  loading(true);
+  try {
+    const r = await fetch('/api/gemini', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + state.token, 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        months: sel.months,
+        periodLabel: sel.label,
+        question,
+        summary
+      })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) { sessionExpired(); return; }
+    if (r.status === 403) {
+      state.geminiAllowed = false;
+      saveTokenCache(); saveAllowCache();
+      renderAiCard();
+      throw new Error(d.error || 'Gemini access is not enabled for your account.');
+    }
+    if (!r.ok) throw new Error(d.error || 'Could not generate Gemini analysis.');
+    const entry = { periodLabel: d.periodLabel || sel.label, model: d.model || 'gemini', analysis: d.analysis };
+    state.aiCache.set(key, entry);
+    renderAiResult(entry);
+  } catch (e) {
+    toast(e.message || 'Gemini analysis failed', true);
+  } finally {
+    state.aiBusy = false;
+    loading(false);
+    renderAiCard();
+  }
 }
 function openPieModal() {
   state.pieFocus = null;
@@ -804,7 +1123,10 @@ function renderAdmin() {
   const card = $('adminCard');
   if (!state.isAdmin) { card.classList.add('hidden'); return; }
   card.classList.remove('hidden');
-  const adm = state.admin || { enabled: false, users: [state.email], envDisabled: false, storageConfigured: false, adminEmail: state.email };
+  const adm = state.admin || {
+    enabled: false, users: [state.email], gemini: { enabled: false, users: [] },
+    geminiConfigured: state.geminiConfigured, envDisabled: false, storageConfigured: false, adminEmail: state.email
+  };
   const bypassed = window.ALLOWLIST_ENABLED === false;
   const status = $('admStatus');
   if (bypassed) { status.textContent = 'Bypassed (config.js)'; status.className = 'pill off'; }
@@ -818,6 +1140,20 @@ function renderAdmin() {
   $('admToggle').disabled = !canEdit;
   $('admEmail').disabled = !canEdit;
   $('admAddBtn').disabled = !canEdit;
+
+  const gem = adm.gemini || { enabled: false, users: [] };
+  const gemConfigured = Boolean(adm.geminiConfigured ?? state.geminiConfigured ?? state.serverCaps?.geminiConfigured);
+  const gemStatus = $('admGemStatus');
+  if (bypassed || adm.envDisabled) { gemStatus.textContent = 'Disabled'; gemStatus.className = 'pill off'; }
+  else if (!adm.storageConfigured) { gemStatus.textContent = 'Setup needed'; gemStatus.className = 'pill off'; }
+  else if (!gemConfigured) { gemStatus.textContent = 'API key missing'; gemStatus.className = 'pill off'; }
+  else if (gem.enabled) { gemStatus.textContent = 'Active'; gemStatus.className = 'pill on'; }
+  else { gemStatus.textContent = 'Disabled'; gemStatus.className = 'pill off'; }
+
+  $('admGemToggle').checked = Boolean(gem.enabled && canEdit);
+  $('admGemToggle').disabled = !canEdit;
+  $('admGemAllOn').disabled = !canEdit || !(adm.users || []).length;
+  $('admGemAllOff').disabled = !canEdit || !(adm.users || []).length;
 
   const notice = $('admNotice');
   if (bypassed) {
@@ -833,11 +1169,25 @@ function renderAdmin() {
     notice.classList.add('hidden');
   }
 
+  const gemNotice = $('admGemNotice');
+  if (canEdit && !gemConfigured) {
+    gemNotice.textContent = 'Set GEMINI_API_KEY in Vercel → Settings → Environment Variables and redeploy to activate Gemini analysis.';
+    gemNotice.classList.remove('hidden');
+  } else {
+    gemNotice.classList.add('hidden');
+  }
+
   const admins = new Set((adm.adminEmails || [state.email]).map(e => e.toLowerCase()));
+  const gemUsers = new Set((gem.users || []).map(e => e.toLowerCase()));
   $('admList').innerHTML = (adm.users || []).map(u => {
-    const isSelf = admins.has(u.toLowerCase());
+    const low = u.toLowerCase();
+    const isSelf = admins.has(low);
+    const hasAi = gemUsers.has(low);
     return `<li><span class="dot" style="background:${isSelf ? 'var(--pri)' : 'var(--in)'}"></span><span class="n">${esc(u)}</span>
-      ${isSelf ? '<span class="tag">Admin</span>' : `<button class="del" data-allow="${esc(u)}" aria-label="Remove ${esc(u)}" ${canEdit ? '' : 'disabled'}>✕</button>`}</li>`;
+      <span class="adm-user-r">
+        <span class="ai-u-toggle"><span>AI</span><label class="switch sm" aria-label="Gemini AI access for ${esc(u)}"><input type="checkbox" class="adm-gem-u" data-gem-user="${esc(u)}" ${hasAi ? 'checked' : ''} ${canEdit ? '' : 'disabled'}><span></span></label></span>
+        ${isSelf ? '<span class="tag">Admin</span>' : `<button class="del" data-allow="${esc(u)}" aria-label="Remove ${esc(u)}" ${canEdit ? '' : 'disabled'}>✕</button>`}
+      </span></li>`;
   }).join('') || '<li class="empty">No allowlisted users</li>';
 }
 function setView(v) {
@@ -1310,7 +1660,7 @@ function bind() {
     } catch (err) { toast(err.message, true); } finally { loading(false); }
   };
 
-  // Admin allowlist controls
+  // Admin allowlist & Gemini controls
   $('admRefresh').onclick = async () => {
     loading(true);
     try {
@@ -1329,6 +1679,27 @@ function bind() {
       toast(err.message, true);
     } finally { $('admToggle').disabled = false; loading(false); }
   };
+  $('admGemToggle').onchange = async e => {
+    const geminiEnabled = e.target.checked;
+    $('admGemToggle').disabled = true; loading(true);
+    try {
+      await adminApi('PATCH', { geminiEnabled });
+      renderAdmin(); toast(geminiEnabled ? 'Gemini AI enabled' : 'Gemini AI disabled for all users');
+    } catch (err) {
+      e.target.checked = !geminiEnabled;
+      toast(err.message, true);
+    } finally { $('admGemToggle').disabled = false; loading(false); }
+  };
+  const setAllGemini = async on => {
+    $('admGemAllOn').disabled = true; $('admGemAllOff').disabled = true; loading(true);
+    try {
+      await adminApi('PATCH', { geminiAllUsers: on });
+      renderAdmin(); toast(on ? 'Enabled Gemini for all listed users' : 'Disabled Gemini for all listed users');
+    } catch (err) { toast(err.message, true); }
+    finally { loading(false); renderAdmin(); }
+  };
+  $('admGemAllOn').onclick = () => setAllGemini(true);
+  $('admGemAllOff').onclick = () => setAllGemini(false);
   $('admForm').onsubmit = async e => {
     e.preventDefault();
     const email = $('admEmail').value.trim().toLowerCase();
@@ -1349,6 +1720,53 @@ function bind() {
       await adminApi('DELETE', { email });
       renderAdmin(); toast(`Removed ${email}`);
     } catch (err) { toast(err.message, true); } finally { loading(false); }
+  };
+  $('admList').onchange = async e => {
+    if (!e.target.classList.contains('adm-gem-u')) return;
+    const email = e.target.dataset.gemUser;
+    const geminiUserEnabled = e.target.checked;
+    e.target.disabled = true; loading(true);
+    try {
+      await adminApi('PATCH', { geminiUser: email, geminiUserEnabled });
+      renderAdmin(); toast(`${geminiUserEnabled ? 'Enabled' : 'Disabled'} Gemini for ${email}`);
+    } catch (err) {
+      e.target.checked = !geminiUserEnabled;
+      toast(err.message, true);
+    } finally { e.target.disabled = false; loading(false); }
+  };
+
+  // Gemini AI insights controls (Analytics view)
+  $('aiModeSeg').onchange = e => {
+    state.aiMode = e.target.value;
+    if (state.aiMode === 'multi' && (!validMonth(state.aiFrom) || !validMonth(state.aiTo))) {
+      state.aiTo = state.month;
+      state.aiFrom = shiftMonth(state.month, -2);
+    }
+    renderAiCard();
+  };
+  $('aiPresets').onclick = e => {
+    const n = parseInt(e.target.dataset?.m, 10);
+    if (!n) return;
+    state.aiTo = state.month;
+    state.aiFrom = shiftMonth(state.month, -(n - 1));
+    renderAiCard();
+  };
+  $('aiFrom').onchange = e => { state.aiFrom = e.target.value; renderAiCard(); };
+  $('aiTo').onchange = e => { state.aiTo = e.target.value; renderAiCard(); };
+  $('aiQuestion').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); runGeminiAnalysis(false); } };
+  $('aiRunBtn').onclick = () => runGeminiAnalysis(false);
+  $('aiClearBtn').onclick = () => {
+    const sel = aiSelection();
+    if (sel.valid) {
+      const monthSet = new Set(sel.months);
+      const list = state.txs.filter(t => monthSet.has(t.date.slice(0, 7)));
+      const t = totals(list);
+      state.aiCache.delete(aiCacheKey(sel.months, $('aiQuestion').value || '', list.length, t.exp, t.inc));
+    }
+    renderAiResult(null);
+  };
+  $('aiResult').onclick = e => {
+    if (e.target.closest('[data-ai-regen]')) runGeminiAnalysis(true);
   };
 
   // PWA install prompt
