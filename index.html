@@ -46,7 +46,16 @@
   <!-- Overview -->
   <section class="view" data-view="overview">
     <div class="stats" id="stats"></div>
-    <div class="card"><h3>Transactions <small id="txCount"></small></h3><ul id="txList" class="tx-list"></ul></div>
+    <div class="card">
+      <h3>
+        <span>Transactions <small id="txCount"></small></span>
+        <span class="tx-tools">
+          <label class="chk sm hidden" id="selAllWrap"><input type="checkbox" id="selAll"> All</label>
+          <button type="button" class="link-btn hidden" id="selectBtn">Select</button>
+        </span>
+      </h3>
+      <ul id="txList" class="tx-list"></ul>
+    </div>
   </section>
 
   <!-- Analytics -->
@@ -116,6 +125,18 @@
   <button data-tab="compare"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 20V10M12 20V4M18 20v-7"/></svg>Compare</button>
   <button data-tab="manage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>Manage</button>
 </nav>
+
+<div id="bulkBar" class="bulk-bar hidden" role="region" aria-label="Bulk actions">
+  <div class="bulk-top">
+    <b id="bulkCount">0 selected</b>
+    <button type="button" class="link-btn" id="bulkClear">Clear</button>
+  </div>
+  <div class="bulk-controls">
+    <select id="bulkCat" aria-label="Change category for selected transactions"></select>
+    <button type="button" class="btn" id="bulkMove" disabled>Move</button>
+    <button type="button" class="btn ghost danger" id="bulkDel" disabled>Delete</button>
+  </div>
+</div>
 
 <button id="fab" class="fab hidden" aria-label="Add transaction">+</button>
 

@@ -9,6 +9,7 @@ scope, so it can only access files it created.
 - Google sign-in, data stored in your own Google Sheet
 - Custom categories (add or delete; you can also create one while adding a transaction)
 - Income (`input`) and expense (`output`) transactions; tap any transaction to edit or delete it
+- Bulk select transactions (individual, by day, or all in a month) to delete in bulk or move to another category
 - Transactions grouped by date, with daily totals
 - Import from a **Google Pay** statement (PDF) or **PhonePe** statement (CSV), with a review step,
   automatic category suggestions, and duplicate detection (re-importing the same file is safe)

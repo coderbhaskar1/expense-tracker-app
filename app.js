@@ -25,7 +25,7 @@ const validMonth = m => /^\d{4}-\d{2}$/.test(m || '');
 const state = {
   token: null, exp: 0, sheetId: null, gids: {}, email: localStorage.lastEmail || '',
   cats: [], txs: [], month: ym(new Date()), view: 'overview', pieType: 'output',
-  cmpA: null, cmpB: null
+  cmpA: null, cmpB: null, selecting: false, sel: new Set()
 };
 let tokenClient, deferredInstall;
 
@@ -83,14 +83,16 @@ async function onToken(r) {
 function showApp(on) {
   $('login').classList.toggle('hidden', on);
   ['app', 'tabs'].forEach(id => $(id).classList.toggle('hidden', !on));
-  $('fab').classList.toggle('hidden', !on || !['overview', 'analytics'].includes(state.view));
+  if (!on) { state.selecting = false; state.sel.clear(); document.body.classList.remove('selecting'); $('bulkBar').classList.add('hidden'); }
+  $('fab').classList.toggle('hidden', !on || state.selecting || !['overview', 'analytics'].includes(state.view));
   if (!on && state.email) { $('signin').textContent = 'Continue as ' + state.email; $('otherAcct').classList.remove('hidden'); }
   $('who').textContent = state.email;
 }
 function sessionExpired() { state.token = null; showApp(false); $('loginMsg').textContent = 'Session expired — tap Continue to keep going.'; }
 function signOut() {
   if (state.token) google.accounts.oauth2.revoke(state.token, () => {});
-  Object.assign(state, { token: null, sheetId: null, txs: [], cats: [] });
+  Object.assign(state, { token: null, sheetId: null, txs: [], cats: [], selecting: false });
+  state.sel.clear();
   localStorage.removeItem('lastEmail'); state.email = '';
   $('signin').textContent = 'Sign in with Google'; $('otherAcct').classList.add('hidden'); $('loginMsg').textContent = '';
   showApp(false);
@@ -135,9 +137,22 @@ async function load(rerender = true) {
   })).filter(t => t.date);
   if (rerender) render();
 }
-async function deleteRow(sheet, row) {
-  await api(`${S}${state.sheetId}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: state.gids[sheet], dimension: 'ROWS', startIndex: row - 1, endIndex: row } } }] }) });
+/** Deletes 1-based sheet rows safely in one batchUpdate (descending contiguous ranges avoid row-shift bugs). */
+async function deleteRows(sheet, rows) {
+  const sorted = [...new Set(rows.filter(r => Number.isInteger(r) && r >= 2))].sort((a, b) => b - a);
+  if (!sorted.length) return;
+  const gid = state.gids[sheet], requests = [];
+  let end = sorted[0], start = sorted[0];
+  for (let i = 1; i <= sorted.length; i++) {
+    if (i < sorted.length && sorted[i] === start - 1) start = sorted[i];
+    else {
+      requests.push({ deleteDimension: { range: { sheetId: gid, dimension: 'ROWS', startIndex: start - 1, endIndex: end } } });
+      if (i < sorted.length) end = start = sorted[i];
+    }
+  }
+  await api(`${S}${state.sheetId}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests }) });
 }
+const deleteRow = (sheet, row) => deleteRows(sheet, [row]);
 
 /* ---------- Aggregation ---------- */
 const monthTx = m => state.txs.filter(t => t.date.startsWith(m));
@@ -193,17 +208,29 @@ const stat = (label, val, cls, sub) => `<div class="stat"><span>${label}</span><
 function render() {
   $('monthText').textContent = monthName(state.month);
   $('monthInput').value = state.month;
-  $('category').innerHTML = state.cats.map(c => `<option>${esc(c.name)}</option>`).join('') + '<option value="__new">+ New category…</option>';
+  const catOpts = state.cats.map(c => `<option>${esc(c.name)}</option>`).join('') + '<option value="__new">+ New category…</option>';
+  $('category').innerHTML = catOpts;
+  const prevBulk = $('bulkCat').value;
+  $('bulkCat').innerHTML = '<option value="">Change category…</option>' + catOpts;
+  if (prevBulk && prevBulk !== '__new' && state.cats.some(c => c.name === prevBulk)) $('bulkCat').value = prevBulk;
   ({ overview: renderOverview, analytics: renderAnalytics, compare: renderCompare, manage: renderManage })[state.view]();
 }
 function renderOverview() {
-  const list = monthTx(state.month).sort((a, b) => b.date.localeCompare(a.date) || b.row - a.row);
+  const list = monthTx(state.month).sort((a, b) => b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0));
+  const visible = new Set(list.map(x => x.id));
+  for (const id of [...state.sel]) if (!visible.has(id)) state.sel.delete(id);
+  if (!list.length && state.selecting) { state.selecting = false; state.sel.clear(); }
+
   const t = totals(list), p = totals(monthTx(shiftMonth(state.month, -1)));
   const vs = '<span>vs last mo.</span>';
   $('stats').innerHTML = stat('Income', t.inc, 'in', badge(p.inc, t.inc, false) && badge(p.inc, t.inc, false) + vs)
     + stat('Expenses', t.exp, 'out', badge(p.exp, t.exp, true) && badge(p.exp, t.exp, true) + vs)
     + stat('Balance', t.bal, t.bal >= 0 ? 'in' : 'out', t.inc ? `${Math.round((t.bal / t.inc) * 100)}% saved` : '');
   $('txCount').textContent = list.length ? list.length + ' items' : '';
+  $('selectBtn').classList.toggle('hidden', !list.length);
+  $('selectBtn').textContent = state.selecting ? 'Done' : 'Select';
+  $('selAllWrap').classList.toggle('hidden', !state.selecting || !list.length);
+
   const groups = new Map();
   for (const x of list) { if (!groups.has(x.date)) groups.set(x.date, []); groups.get(x.date).push(x); }
   const td = today(), yd = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); })();
@@ -211,17 +238,52 @@ function renderOverview() {
   for (const [date, items] of groups) {
     const d = new Date(date + 'T00:00'), net = totals(items);
     const main = date === td ? 'Today' : date === yd ? 'Yesterday' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: date.slice(0, 4) === td.slice(0, 4) ? undefined : 'numeric' });
-    html += `<li class="day-group"><div class="day-h"><span class="dd">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>
+    const dayHead = state.selecting
+      ? `<label class="dd"><input type="checkbox" class="day-chk" data-date="${esc(date)}" aria-label="Select ${esc(main)}">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></label>`
+      : `<span class="dd">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>`;
+    html += `<li class="day-group"><div class="day-h">${dayHead}
       <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${net.exp ? `<span class="out">−${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">`;
     for (const x of items) {
-      const c = colorFor(x.cat), inc = x.type === 'input';
-      html += `<li class="tx" data-id="${esc(x.id)}" role="button" tabindex="0" aria-label="Edit"><span class="badge" style="background:${c}22;color:${c}">${esc(x.cat.charAt(0).toUpperCase())}</span>
+      const c = colorFor(x.cat), inc = x.type === 'input', picked = state.selecting && state.sel.has(x.id);
+      html += `<li class="tx${picked ? ' selected' : ''}" data-id="${esc(x.id)}" role="button" tabindex="0" aria-label="${state.selecting ? 'Toggle selection' : 'Edit'}">${state.selecting ? `<input type="checkbox" class="tx-chk" aria-label="Select" ${picked ? 'checked' : ''}>` : ''}<span class="badge" style="background:${c}22;color:${c}">${esc(x.cat.charAt(0).toUpperCase())}</span>
         <div class="tx-main"><b>${esc(x.cat)}</b><small>${esc(x.note) || (inc ? 'Income' : 'Expense')}</small></div>
-        <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : '−'}${fmt(x.amt)}</span><span class="chev">›</span></li>`;
+        <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : '−'}${fmt(x.amt)}</span>${state.selecting ? '' : '<span class="chev">›</span>'}</li>`;
     }
     html += '</ul></li>';
   }
   $('txList').innerHTML = html || '<li class="empty">No transactions in this month.<br>Tap + to add one.</li>';
+  syncBulkUI(list);
+}
+function syncBulkUI(list = monthTx(state.month)) {
+  const on = state.selecting && state.view === 'overview' && list.length > 0;
+  document.body.classList.toggle('selecting', on);
+  $('bulkBar').classList.toggle('hidden', !on);
+  $('fab').classList.toggle('hidden', on || !state.token || !['overview', 'analytics'].includes(state.view));
+  if (!on) return;
+  const n = state.sel.size, cat = $('bulkCat').value;
+  $('bulkCount').textContent = `${n} selected`;
+  $('bulkClear').classList.toggle('hidden', !n);
+  $('bulkDel').disabled = !n;
+  $('bulkMove').disabled = !n || !cat || cat === '__new';
+  $('selAll').checked = n === list.length;
+  $('selAll').indeterminate = n > 0 && n < list.length;
+  $('txList').querySelectorAll('.tx').forEach(li => {
+    const picked = state.sel.has(li.dataset.id);
+    li.classList.toggle('selected', picked);
+    const cb = li.querySelector('.tx-chk'); if (cb) cb.checked = picked;
+  });
+  const byDate = new Map();
+  for (const x of list) { if (!byDate.has(x.date)) byDate.set(x.date, []); byDate.get(x.date).push(x.id); }
+  $('txList').querySelectorAll('.day-chk').forEach(cb => {
+    const ids = byDate.get(cb.dataset.date) || [], hit = ids.filter(id => state.sel.has(id)).length;
+    cb.checked = hit === ids.length && ids.length > 0;
+    cb.indeterminate = hit > 0 && hit < ids.length;
+  });
+}
+function setSelecting(on) {
+  state.selecting = Boolean(on);
+  if (!state.selecting) { state.sel.clear(); $('bulkCat').value = ''; }
+  render();
 }
 function renderAnalytics() {
   const m = state.month, list = monthTx(m), prev = shiftMonth(m, -1);
@@ -259,6 +321,8 @@ function renderManage() {
 }
 function setView(v) {
   state.view = v;
+  state.selecting = false; state.sel.clear(); $('bulkCat').value = '';
+  document.body.classList.remove('selecting'); $('bulkBar').classList.add('hidden');
   document.querySelectorAll('.view').forEach(s => s.classList.toggle('hidden', s.dataset.view !== v));
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === v));
   $('monthBar').classList.toggle('hidden', !['overview', 'analytics'].includes(v));
@@ -266,7 +330,11 @@ function setView(v) {
   scrollTo({ top: 0 });
   render();
 }
-function setMonth(m) { if (validMonth(m)) { state.month = m; render(); } }
+function setMonth(m) {
+  if (!validMonth(m)) return;
+  state.month = m; state.selecting = false; state.sel.clear(); $('bulkCat').value = '';
+  render();
+}
 
 /* ---------- Actions ---------- */
 async function addCategory(name, quiet) {
@@ -446,9 +514,85 @@ function bind() {
       $('txDialog').close(); render(); toast('Deleted');
     } catch (err) { toast(err.message, true); } finally { loading(false); }
   };
-  const openRow = e => { const li = e.target.closest('.tx'); if (li) { const t = state.txs.find(x => x.id === li.dataset.id); if (t) openTx(t); } };
+  const openRow = e => {
+    const li = e.target.closest('.tx'); if (!li) return;
+    if (state.selecting) {
+      if (e.target.matches('input')) return;
+      const id = li.dataset.id;
+      if (state.sel.has(id)) state.sel.delete(id); else state.sel.add(id);
+      syncBulkUI();
+      return;
+    }
+    const t = state.txs.find(x => x.id === li.dataset.id);
+    if (t) openTx(t);
+  };
   $('txList').onclick = openRow;
-  $('txList').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRow(e); } };
+  $('txList').onchange = e => {
+    if (!state.selecting) return;
+    if (e.target.classList.contains('tx-chk')) {
+      const li = e.target.closest('.tx'); if (!li) return;
+      if (e.target.checked) state.sel.add(li.dataset.id); else state.sel.delete(li.dataset.id);
+      syncBulkUI();
+    } else if (e.target.classList.contains('day-chk')) {
+      const date = e.target.dataset.date;
+      for (const x of monthTx(state.month)) if (x.date === date) e.target.checked ? state.sel.add(x.id) : state.sel.delete(x.id);
+      syncBulkUI();
+    }
+  };
+  $('txList').onkeydown = e => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRow(e); }
+  };
+
+  // Bulk operations
+  $('selectBtn').onclick = () => setSelecting(!state.selecting);
+  $('selAll').onchange = e => {
+    const list = monthTx(state.month);
+    if (e.target.checked) list.forEach(x => state.sel.add(x.id)); else state.sel.clear();
+    syncBulkUI(list);
+  };
+  $('bulkClear').onclick = () => { state.sel.clear(); syncBulkUI(); };
+  $('bulkCat').onchange = async e => {
+    if (e.target.value === '__new') {
+      const n = prompt('New category name');
+      if (n && await addCategory(n)) $('bulkCat').value = n.trim().replace(/\s+/g, ' ');
+      else e.target.value = '';
+    }
+    syncBulkUI();
+  };
+  $('bulkMove').onclick = async () => {
+    const ids = new Set(state.sel), newCat = $('bulkCat').value;
+    if (!ids.size || !newCat || newCat === '__new') return;
+    $('bulkMove').disabled = true; $('bulkDel').disabled = true; loading(true);
+    try {
+      await load(false); // fresh row numbers before bulk update
+      const matched = state.txs.filter(t => ids.has(t.id));
+      if (!matched.length) throw new Error('Selected transactions no longer exist.');
+      const data = matched.map(t => ({ range: `Transactions!D${t.row}`, values: [[newCat]] }));
+      await api(`${S}${state.sheetId}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data }) });
+      matched.forEach(t => t.cat = newCat);
+      state.selecting = false; state.sel.clear(); $('bulkCat').value = '';
+      render(); toast(`Moved ${matched.length} transaction${matched.length > 1 ? 's' : ''} to ${newCat}`);
+    } catch (err) { toast(err.message, true); syncBulkUI(); }
+    finally { loading(false); }
+  };
+  $('bulkDel').onclick = async () => {
+    const ids = new Set(state.sel);
+    if (!ids.size || !confirm(`Delete ${ids.size} selected transaction${ids.size > 1 ? 's' : ''}? This cannot be undone.`)) return;
+    $('bulkMove').disabled = true; $('bulkDel').disabled = true; loading(true);
+    try {
+      await load(false); // fresh row numbers before deleting
+      const matched = state.txs.filter(t => ids.has(t.id));
+      if (!matched.length) throw new Error('Selected transactions were already deleted.');
+      await deleteRows('Transactions', matched.map(t => t.row));
+      const gone = new Set(matched.map(t => t.id));
+      state.txs = state.txs.filter(t => !gone.has(t.id));
+      state.selecting = false; state.sel.clear(); $('bulkCat').value = '';
+      render(); toast(`Deleted ${matched.length} transaction${matched.length > 1 ? 's' : ''}`);
+    } catch (err) { toast(err.message, true); syncBulkUI(); }
+    finally { loading(false); }
+  };
+  addEventListener('keydown', e => { if (e.key === 'Escape' && state.selecting && !document.querySelector('dialog[open]')) setSelecting(false); });
 
   // Statement import
   document.querySelectorAll('[data-imp]').forEach(b => b.onclick = () => {
