@@ -1,19 +1,43 @@
 # Daily Expense Tracker
 
-Static, backend-free app. Google sign-in (Google Identity Services) + Google Sheets API. Each user's data lives in a sheet named "Daily Expense Tracker Data" in their own Drive (scope `drive.file`, so the app only touches files it created).
+A lightweight, installable (PWA) web app to track daily income and expenses.
+No backend: you sign in with Google and all data is stored in a Google Sheet
+named **"Daily Expense Tracker Data"** in *your own* Drive. The app uses the `drive.file`
+scope, so it can only access files it created.
+
+## Features
+- Google sign-in, data stored in your own Google Sheet
+- Custom categories (add or delete; you can also create one while adding a transaction)
+- Income (`input`) and expense (`output`) transactions
+- Month view with previous/next arrows and a month picker
+- Analytics: category donut (expense or income), change per category vs the previous month,
+  12-month income-vs-expense histogram, and a daily spending histogram
+- Compare any two months (e.g. Jan 2026 vs Jan 2025), with % change per category
+- Light and dark themes
+- Installable on phones (PWA) with an offline app shell
+- No frameworks or chart libraries: plain HTML, CSS and JS for fast loads
 
 ## One-time Google setup
-1. Google Cloud Console → create project → enable **Google Sheets API** and **Google Drive API**.
-2. OAuth consent screen → configure; add scopes `drive.file`, `userinfo.email`; add test users while in testing mode.
-3. Credentials → Create **OAuth client ID** → *Web application*. Add Authorized JavaScript origins (e.g. `http://localhost:8080` and your hosting URL).
+1. In Google Cloud Console, enable the **Google Sheets API** and the **Google Drive API**.
+2. Configure the OAuth consent screen: add the scopes `drive.file` and `userinfo.email`,
+   and add test users while the app is in Testing mode.
+3. Create an **OAuth client ID** of type *Web application*. Add authorized JavaScript
+   origins, e.g. `http://localhost:8080` and `https://<your-app>.vercel.app`.
 4. Put the client ID in `config.js`.
 
-## Run
+## Run locally
 ```
-cd expense-tracker && python3 -m http.server 8080
+python3 -m http.server 8080
 ```
-Host anywhere static (GitHub Pages, Netlify, Firebase Hosting).
+
+## Deploy
+Push to `main`. Vercel serves the folder as a static site (Framework: Other, no build command).
+When you change files, bump `VERSION` in `sw.js` so installed apps pick up the update right away.
+
+## Install on your phone
+- **Android (Chrome):** open the site, then tap the install icon in the header or use ⋮ → *Install app*.
+- **iPhone (Safari):** tap Share → *Add to Home Screen*.
 
 ## Sheet layout
-- `Transactions`: ID, Date, Type (`input`=income / `output`=expense), Category, Amount, Note
+- `Transactions`: ID, Date, Type (`input` = income, `output` = expense), Category, Amount, Note
 - `Categories`: Name
