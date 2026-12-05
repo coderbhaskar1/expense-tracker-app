@@ -126,14 +126,14 @@ async function ensureSheet() {
   meta.sheets.forEach(s => state.gids[s.properties.title] = s.properties.sheetId);
   $('sheetlink').href = 'https://docs.google.com/spreadsheets/d/' + id;
 }
-async function load() {
-  const d = await api(`${S}${state.sheetId}/values:batchGet?ranges=Categories!A2:A&ranges=Transactions!A2:F`);
+async function load(rerender = true) {
+  const d = await api(`${S}${state.sheetId}/values:batchGet?ranges=Categories!A2:A&ranges=Transactions!A2:G`);
   state.cats = (d.valueRanges[0].values || []).map((r, i) => ({ name: String(r[0] || '').trim(), row: i + 2 })).filter(c => c.name);
   state.txs = (d.valueRanges[1].values || []).map((r, i) => ({
-    row: i + 2, id: r[0] || '', date: r[1] || '', type: r[2] === 'input' ? 'input' : 'output',
-    cat: r[3] || 'Uncategorized', amt: parseFloat(r[4]) || 0, note: r[5] || ''
+    row: i + 2, id: r[0] || 'row' + (i + 2), date: r[1] || '', type: r[2] === 'input' ? 'input' : 'output',
+    cat: r[3] || 'Uncategorized', amt: parseFloat(r[4]) || 0, note: r[5] || '', ref: r[6] || ''
   })).filter(t => t.date);
-  render();
+  if (rerender) render();
 }
 async function deleteRow(sheet, row) {
   await api(`${S}${state.sheetId}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: state.gids[sheet], dimension: 'ROWS', startIndex: row - 1, endIndex: row } } }] }) });
@@ -204,14 +204,22 @@ function renderOverview() {
     + stat('Expenses', t.exp, 'out', badge(p.exp, t.exp, true) && badge(p.exp, t.exp, true) + vs)
     + stat('Balance', t.bal, t.bal >= 0 ? 'in' : 'out', t.inc ? `${Math.round((t.bal / t.inc) * 100)}% saved` : '');
   $('txCount').textContent = list.length ? list.length + ' items' : '';
-  let html = '', last = '';
-  for (const x of list) {
-    if (x.date !== last) { last = x.date; html += `<li class="day">${new Date(x.date + 'T00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</li>`; }
-    const c = colorFor(x.cat), inc = x.type === 'input';
-    html += `<li class="tx"><span class="badge" style="background:${c}22;color:${c}">${esc(x.cat.charAt(0).toUpperCase())}</span>
-      <div class="tx-main"><b>${esc(x.cat)}</b><small>${esc(x.note) || (inc ? 'Income' : 'Expense')}</small></div>
-      <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : '−'}${fmt(x.amt)}</span>
-      <button class="del" data-id="${esc(x.id)}" aria-label="Delete">✕</button></li>`;
+  const groups = new Map();
+  for (const x of list) { if (!groups.has(x.date)) groups.set(x.date, []); groups.get(x.date).push(x); }
+  const td = today(), yd = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); })();
+  let html = '';
+  for (const [date, items] of groups) {
+    const d = new Date(date + 'T00:00'), net = totals(items);
+    const main = date === td ? 'Today' : date === yd ? 'Yesterday' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: date.slice(0, 4) === td.slice(0, 4) ? undefined : 'numeric' });
+    html += `<li class="day-group"><div class="day-h"><span class="dd">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>
+      <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${net.exp ? `<span class="out">−${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">`;
+    for (const x of items) {
+      const c = colorFor(x.cat), inc = x.type === 'input';
+      html += `<li class="tx" data-id="${esc(x.id)}" role="button" tabindex="0" aria-label="Edit"><span class="badge" style="background:${c}22;color:${c}">${esc(x.cat.charAt(0).toUpperCase())}</span>
+        <div class="tx-main"><b>${esc(x.cat)}</b><small>${esc(x.note) || (inc ? 'Income' : 'Expense')}</small></div>
+        <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : '−'}${fmt(x.amt)}</span><span class="chev">›</span></li>`;
+    }
+    html += '</ul></li>';
   }
   $('txList').innerHTML = html || '<li class="empty">No transactions in this month.<br>Tap + to add one.</li>';
 }
@@ -261,22 +269,113 @@ function setView(v) {
 function setMonth(m) { if (validMonth(m)) { state.month = m; render(); } }
 
 /* ---------- Actions ---------- */
-async function addCategory(name) {
+async function addCategory(name, quiet) {
   name = name.trim().replace(/\s+/g, ' ');
   if (!name) return false;
   if (state.cats.some(c => c.name.toLowerCase() === name.toLowerCase())) { toast('Category already exists', true); return false; }
   loading(true);
   try {
     await api(`${S}${state.sheetId}/values/Categories!A:A:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [[name]] }) });
-    state.cats.push({ name, row: null }); render(); toast('Category added'); return true;
+    state.cats.push({ name, row: null }); render(); if (!quiet) toast('Category added'); return true;
   } catch (e) { toast(e.message, true); return false; } finally { loading(false); }
 }
-function openAdd() {
+let editing = null;
+/** Opens the transaction sheet. Pass a transaction to edit it, or nothing to add a new one. */
+function openTx(tx) {
   if (!state.cats.length) { toast('Add a category first'); return setView('manage'); }
+  editing = tx || null;
   $('txform').reset();
-  $('date').value = state.month === today().slice(0, 7) ? today() : state.month + '-01';
+  $('txTitle').textContent = tx ? 'Edit transaction' : 'New transaction';
+  $('delTx').classList.toggle('hidden', !tx);
+  if (tx) {
+    if (![...$('category').options].some(o => o.value === tx.cat)) $('category').insertAdjacentHTML('afterbegin', `<option>${esc(tx.cat)}</option>`);
+    document.querySelector(`input[name=nature][value=${tx.type}]`).checked = true;
+    $('amount').value = tx.amt; $('category').value = tx.cat; $('date').value = tx.date; $('note').value = tx.note;
+  } else {
+    $('date').value = state.month === today().slice(0, 7) ? today() : state.month + '-01';
+  }
   $('txDialog').showModal();
-  setTimeout(() => $('amount').focus(), 50);
+  if (!tx) setTimeout(() => $('amount').focus(), 50);
+}
+const openAdd = () => openTx();
+
+/* ---------- Statement import ---------- */
+// Keyword → candidate category names (used only if you have a category with that name).
+const RULES = [
+  [/swiggy|zomato|restaurant|caf[eé]|dosa|sweets|bhog|bakery|pizza|burger|kitchen|dhaba|biryani|\btea\b|chai|food/i, ['food', 'food & dining', 'dining', 'eating out']],
+  [/mart\b|store|bazaar|grocer|super ?market|kirana|dmart|blinkit|zepto|bigbasket|instamart/i, ['groceries', 'grocery', 'shopping']],
+  [/amazon|flipkart|myntra|ajio|meesho|cut piece|fashion|cloth|textile|electricals|electronics/i, ['shopping']],
+  [/petrol|fuel|service station|filling|petroleum|indian oil|uber|\bola\b|rapido|metro|irctc|railway|parking|fastag|transport/i, ['transport', 'fuel', 'travel']],
+  [/medic|pharma|chemist|hospital|clinic|apollo|diagnostic|health/i, ['health', 'medical', 'medicine']],
+  [/cinepolis|pvr|inox|cinema|movie|bookmyshow|netflix|spotify|hotstar/i, ['entertainment', 'movies']],
+  [/recharge|jio|airtel|vodafone|docomo|bsnl|electricity|broadband|\bbill|google/i, ['bills', 'utilities', 'recharge', 'subscriptions']],
+  [/rent\b|landlord/i, ['rent']]
+];
+function guessCategory(row) {
+  const names = state.cats.map(c => c.name), find = n => names.find(x => x.toLowerCase() === n);
+  const m = row.merchant.toLowerCase();
+  // 1) Same merchant used before → reuse that category (learns from your edits).
+  const prev = [...state.txs].reverse().find(t => t.note && t.note.toLowerCase() === m && names.includes(t.cat));
+  if (prev) return prev.cat;
+  if (row.type === 'input') return find('income') || find('other') || find('salary') || names[0];
+  // 2) Keyword rules.
+  for (const [re, cands] of RULES) if (re.test(row.merchant)) for (const c of cands) if (find(c)) return find(c);
+  return find('other') || find('miscellaneous') || find('uncategorized') || names[0];
+}
+let importer, imp = null;
+async function startImport(file) {
+  if (!state.cats.length) return toast('Add a category first', true);
+  loading(true);
+  try {
+    importer = importer || await import('./importer.js');
+    const { source, rows } = await importer.parseStatement(file);
+    // Unknown merchants go to "Other" rather than a random category.
+    if (!state.cats.some(c => /^(other|others|miscellaneous|misc|uncategorized)$/i.test(c.name))) await addCategory('Other', true);
+    const refs = new Set(state.txs.map(t => t.ref).filter(Boolean));
+    const sig = new Set(state.txs.map(t => `${t.date}|${t.amt}|${t.type}|${t.note.toLowerCase()}`));
+    imp = {
+      source, rows: rows.sort((a, b) => b.date.localeCompare(a.date)).map(r => {
+        const dup = refs.has(r.ref) || sig.has(`${r.date}|${r.amt}|${r.type}|${r.merchant.toLowerCase()}`);
+        return { ...r, cat: guessCategory(r), dup, sel: !dup && !r.self };
+      })
+    };
+    renderImport(); $('importDialog').showModal();
+  } catch (e) { toast(e.message || 'Could not read this file', true); }
+  finally { loading(false); $('impFile').value = ''; }
+}
+function renderImport() {
+  const r = imp.rows, d = r.filter(x => x.dup).length;
+  $('impTitle').textContent = 'Import from ' + imp.source;
+  $('impSummary').textContent = `${r.length} transaction${r.length === 1 ? '' : 's'} found` + (d ? ` · ${d} already imported` : '') + '. Check the categories, then import.';
+  const opts = state.cats.map(c => `<option>${esc(c.name)}</option>`).join('');
+  $('impBulkCat').innerHTML = '<option value="">Set category for selected…</option>' + opts;
+  $('impList').innerHTML = r.map((x, i) => `<li data-i="${i}"><input type="checkbox" aria-label="Select">
+    <span class="m">${esc(x.merchant || x.desc)}</span><b class="amt ${x.type === 'input' ? 'in' : 'out'}">${x.type === 'input' ? '+' : '−'}${fmt(x.amt)}</b>
+    <span class="meta">${new Date(x.date + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}${x.dup ? '<span class="tag">Already imported</span>' : ''}${x.self ? '<span class="tag warn">Self transfer?</span>' : ''}</span>
+    <select aria-label="Category">${opts}</select></li>`).join('');
+  $('impList').querySelectorAll('li').forEach((li, i) => { li.querySelector('select').value = r[i].cat; });
+  syncImport();
+}
+function syncImport() {
+  const r = imp.rows, n = r.filter(x => x.sel).length;
+  $('impList').querySelectorAll('li').forEach((li, i) => { li.classList.toggle('off', !r[i].sel); li.querySelector('input').checked = r[i].sel; });
+  $('impAll').checked = n === r.length; $('impAll').indeterminate = n > 0 && n < r.length;
+  $('impGo').textContent = n ? `Import ${n} transaction${n > 1 ? 's' : ''}` : 'Select transactions to import';
+  $('impGo').disabled = !n;
+}
+async function doImport() {
+  const rows = imp.rows.filter(x => x.sel); if (!rows.length) return;
+  $('impGo').disabled = true; loading(true);
+  try {
+    await api(`${S}${state.sheetId}/values/Transactions!G1?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['Ref']] }) });
+    const values = rows.map(r => [crypto.randomUUID(), r.date, r.type, r.cat, r.amt, r.merchant || r.desc, r.ref]);
+    await api(`${S}${state.sheetId}/values/Transactions!A:G:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values }) });
+    $('importDialog').close();
+    await load(false);
+    state.month = rows[0].date.slice(0, 7); setView('overview');
+    toast(`Imported ${rows.length} transaction${rows.length > 1 ? 's' : ''}`);
+  } catch (e) { toast(e.message, true); }
+  finally { $('impGo').disabled = false; loading(false); }
 }
 
 /* ---------- Events ---------- */
@@ -315,26 +414,60 @@ function bind() {
     const cat = $('category').value, amt = parseFloat($('amount').value);
     if (cat === '__new' || !cat) return toast('Choose a category', true);
     if (!(amt > 0)) return toast('Enter an amount', true);
-    const tx = { id: crypto.randomUUID(), date: $('date').value, type: document.querySelector('input[name=nature]:checked').value, cat, amt, note: $('note').value.trim(), row: null };
+    const data = { date: $('date').value, type: document.querySelector('input[name=nature]:checked').value, cat, amt, note: $('note').value.trim() };
     $('saveTx').disabled = true; loading(true);
     try {
-      await api(`${S}${state.sheetId}/values/Transactions!A:F:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [[tx.id, tx.date, tx.type, tx.cat, tx.amt, tx.note]] }) });
-      state.txs.push(tx); $('txDialog').close();
-      if (!tx.date.startsWith(state.month)) state.month = tx.date.slice(0, 7);
-      render(); toast('Saved');
+      if (editing) {
+        await load(false); // fresh row numbers in case the sheet changed
+        const t = state.txs.find(x => x.id === editing.id);
+        if (!t) throw new Error('This transaction no longer exists.');
+        const id = t.id.startsWith('row') ? crypto.randomUUID() : t.id;
+        await api(`${S}${state.sheetId}/values/Transactions!A${t.row}:F${t.row}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [[id, data.date, data.type, data.cat, data.amt, data.note]] }) });
+        Object.assign(t, data, { id });
+      } else {
+        const id = crypto.randomUUID();
+        await api(`${S}${state.sheetId}/values/Transactions!A:F:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [[id, data.date, data.type, data.cat, data.amt, data.note]] }) });
+        state.txs.push({ ...data, id, row: null, ref: '' });
+      }
+      $('txDialog').close();
+      if (!data.date.startsWith(state.month)) state.month = data.date.slice(0, 7);
+      render(); toast(editing ? 'Updated' : 'Saved');
     } catch (err) { toast(err.message, true); }
     finally { $('saveTx').disabled = false; loading(false); }
   };
-  $('txList').onclick = async e => {
-    const id = e.target.dataset?.id; if (!id || !confirm('Delete this transaction?')) return;
+  $('delTx').onclick = async () => {
+    if (!editing || !confirm('Delete this transaction?')) return;
     loading(true);
     try {
-      await load(); // refresh row numbers before deleting
-      const t = state.txs.find(x => x.id === id); if (!t) return;
-      await deleteRow('Transactions', t.row);
-      state.txs = state.txs.filter(x => x.id !== id); render(); toast('Deleted');
+      await load(false);
+      const t = state.txs.find(x => x.id === editing.id);
+      if (t) await deleteRow('Transactions', t.row);
+      state.txs = state.txs.filter(x => x.id !== editing.id);
+      $('txDialog').close(); render(); toast('Deleted');
     } catch (err) { toast(err.message, true); } finally { loading(false); }
   };
+  const openRow = e => { const li = e.target.closest('.tx'); if (li) { const t = state.txs.find(x => x.id === li.dataset.id); if (t) openTx(t); } };
+  $('txList').onclick = openRow;
+  $('txList').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRow(e); } };
+
+  // Statement import
+  document.querySelectorAll('[data-imp]').forEach(b => b.onclick = () => {
+    $('impFile').accept = b.dataset.imp === 'pdf' ? '.pdf,application/pdf' : '.csv,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain';
+    $('impFile').click();
+  });
+  $('impFile').onchange = e => { const f = e.target.files[0]; if (f) startImport(f); };
+  $('closeImp').onclick = () => $('importDialog').close();
+  $('impAll').onchange = e => { imp.rows.forEach(x => x.sel = e.target.checked); syncImport(); };
+  $('impList').onchange = e => {
+    const li = e.target.closest('li'); if (!li) return; const x = imp.rows[+li.dataset.i];
+    if (e.target.type === 'checkbox') { x.sel = e.target.checked; syncImport(); } else x.cat = e.target.value;
+  };
+  $('impBulkCat').onchange = e => {
+    const v = e.target.value; if (!v) return;
+    imp.rows.forEach(x => { if (x.sel) x.cat = v; });
+    renderImport(); toast('Category applied to selected');
+  };
+  $('impGo').onclick = doImport;
   $('catform').onsubmit = async e => { e.preventDefault(); if (await addCategory($('newcat').value)) $('newcat').value = ''; };
   $('catList').onclick = async e => {
     const name = e.target.dataset?.cat; if (!name) return;

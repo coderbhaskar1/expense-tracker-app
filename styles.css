@@ -174,3 +174,33 @@ body.loading .progress{width:80%;opacity:1;transition:width 6s cubic-bezier(.1,.
 .hint{margin-top:10px}
 input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 input[type=number]{-moz-appearance:textfield}
+
+/* day groups */
+.day-group{border-bottom:1px solid var(--line);padding-bottom:4px;margin-bottom:6px}
+.day-group:last-child{border:0;margin:0;padding:0}
+.day-h{display:flex;justify-content:space-between;align-items:baseline;position:sticky;top:calc(58px + env(safe-area-inset-top));z-index:1;background:var(--card);padding:10px 0 6px;font-size:.78rem;font-weight:700;letter-spacing:.02em}
+.day-h small{font-weight:600;font-variant-numeric:tabular-nums}
+.day-h .dd{display:flex;gap:8px;align-items:baseline}
+.day-h .dd span{color:var(--mute);font-weight:500}
+.day-group .tx{border:0;padding:8px 0;cursor:pointer;border-radius:12px}
+.day-group .tx:hover{background:var(--soft);margin:0 -8px;padding:8px}
+.tx .chev{color:var(--mute);opacity:.5;font-size:1.1rem}
+.dlg-actions{flex-wrap:nowrap}
+.dlg-actions .btn.big{flex:1}
+.dlg-actions #delTx{padding:14px 18px}
+
+/* import */
+.sheet.wide{max-width:640px;max-height:92vh;grid-template-rows:auto auto auto 1fr auto;overflow:hidden}
+.imp-bulk{display:flex;gap:10px;align-items:center}
+.imp-bulk select{flex:1}
+.chk{display:flex;align-items:center;gap:6px;font-size:.88rem;font-weight:600;white-space:nowrap;cursor:pointer}
+.chk input,.imp-list input[type=checkbox]{width:18px;height:18px;accent-color:var(--pri);-webkit-appearance:auto;appearance:auto;padding:0;flex:none}
+.imp-list{list-style:none;padding:0;overflow:auto;min-height:120px;border-top:1px solid var(--line);margin:0 -18px;padding:0 18px}
+.imp-list li{display:grid;grid-template-columns:22px 1fr auto;gap:4px 10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.imp-list li.off{opacity:.55}
+.imp-list .m{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.imp-list .meta{grid-column:2;font-size:.75rem;color:var(--mute);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.imp-list select{grid-column:3;grid-row:2;padding:5px 26px 5px 8px;font-size:.8rem;border-radius:9px;width:150px}
+.tag{font-size:.65rem;font-weight:700;padding:1px 6px;border-radius:6px;background:var(--soft);color:var(--mute);text-transform:uppercase;letter-spacing:.03em}
+.tag.warn{color:#b45309;background:color-mix(in srgb,#f59e0b 18%,transparent)}
+[autofocus]{outline:none}

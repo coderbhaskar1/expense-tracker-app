@@ -91,6 +91,14 @@
       <ul class="cat-list" id="catList"></ul>
     </div>
     <div class="card">
+      <h3>Import statement</h3>
+      <p class="muted small">Import UPI transactions from a <b>Google Pay</b> statement (PDF) or a <b>PhonePe</b> statement (CSV). You can review and pick categories before anything is saved. Already-imported transactions are detected automatically.</p>
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn ghost" data-imp="pdf">Google Pay PDF</button>
+        <button class="btn ghost" data-imp="csv">PhonePe CSV</button>
+      </div>
+    </div>
+    <div class="card">
       <h3>Account</h3>
       <p class="acct"><span id="who"></span></p>
       <div class="btn-row">
@@ -99,6 +107,7 @@
       </div>
     </div>
   </section>
+  <input type="file" id="impFile" accept=".pdf,.csv,application/pdf,text/csv" class="sr" tabindex="-1">
 </main>
 
 <nav class="tabs hidden" id="tabs">
@@ -110,9 +119,22 @@
 
 <button id="fab" class="fab hidden" aria-label="Add transaction">+</button>
 
+<dialog id="importDialog">
+  <div class="sheet wide">
+    <div class="sheet-h"><b id="impTitle" tabindex="-1" autofocus>Import</b><button type="button" class="icon-btn" id="closeImp" aria-label="Close">✕</button></div>
+    <p class="muted small" id="impSummary"></p>
+    <div class="imp-bulk">
+      <label class="chk"><input type="checkbox" id="impAll"> All</label>
+      <select id="impBulkCat" aria-label="Set category for selected"></select>
+    </div>
+    <ul class="imp-list" id="impList"></ul>
+    <button class="btn big" id="impGo">Import</button>
+  </div>
+</dialog>
+
 <dialog id="txDialog">
   <form id="txform" class="sheet" autocomplete="off">
-    <div class="sheet-h"><b>New transaction</b><button type="button" class="icon-btn" id="closeDlg" aria-label="Close">✕</button></div>
+    <div class="sheet-h"><b id="txTitle" tabindex="-1" autofocus>New transaction</b><button type="button" class="icon-btn" id="closeDlg" aria-label="Close">✕</button></div>
     <div class="seg">
       <label><input type="radio" name="nature" value="output" checked><span>Expense</span></label>
       <label><input type="radio" name="nature" value="input"><span>Income</span></label>
@@ -123,7 +145,10 @@
       <label class="field">Date<input type="date" id="date" required></label>
     </div>
     <label class="field">Note<input type="text" id="note" maxlength="120" placeholder="Optional"></label>
-    <button class="btn big" id="saveTx">Save</button>
+    <div class="btn-row dlg-actions">
+      <button type="button" class="btn ghost danger hidden" id="delTx">Delete</button>
+      <button class="btn big" id="saveTx">Save</button>
+    </div>
   </form>
 </dialog>
 
