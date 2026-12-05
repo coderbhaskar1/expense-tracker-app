@@ -242,4 +242,60 @@ body.selecting #toast{bottom:calc(190px + env(safe-area-inset-bottom))}
 .switch input:checked + span::after{transform:translateX(18px)}
 .switch input:disabled + span{opacity:.45;cursor:not-allowed}
 
+/* long-press safety on tx rows */
+.tx{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.tx.pressing{background:var(--soft);margin-left:-8px;margin-right:-8px;padding:8px;transition:background .15s}
+
+/* filter & group/sort controls */
+.tx-controls{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.tx-controls select{flex:1 1 130px;padding:8px 28px 8px 10px;font-size:.84rem;border-radius:10px}
+.dir-btn{padding:8px 11px;font-size:.82rem;border-radius:10px;flex:none}
+.flat-list .tx{border-bottom:1px solid var(--line);padding:9px 0;cursor:pointer;border-radius:12px}
+.flat-list .tx:last-child{border:0}
+.flat-list .tx:hover{background:var(--soft);margin-left:-8px;margin-right:-8px;padding:9px 8px}
+.flat-list .tx.selected{background:color-mix(in srgb,var(--pri) 11%,transparent);margin-left:-8px;margin-right:-8px;padding:9px 8px;border-color:transparent}
+
+/* expandable pie chart modal */
+.pie-trigger{cursor:pointer;border-radius:12px;transition:background .15s}
+.pie-trigger:hover{background:color-mix(in srgb,var(--soft) 60%,transparent)}
+.pie-sheet{grid-template-rows:auto 1fr;max-height:92vh;overflow:hidden}
+.pie-dlg-r{display:flex;align-items:center;gap:6px}
+.pie-body{overflow:auto;display:grid;gap:16px;padding-right:2px}
+.donut-lg{display:grid;justify-items:center;gap:8px}
+.donut-lg svg{width:min(250px,68vw);height:min(250px,68vw)}
+.donut-lg circle{cursor:pointer;transition:opacity .18s,stroke-width .18s}
+.donut-lg circle.dim{opacity:.28}
+.donut-lg circle.hi{stroke-width:19}
+.donut-lg .d-cat{font-size:6.5px;fill:var(--mute);text-anchor:middle;font-weight:600}
+.donut-lg .d-val{font-size:13px;font-weight:700;fill:var(--ink);text-anchor:middle}
+.donut-lg .d-pct{font-size:7px;fill:var(--pri);text-anchor:middle;font-weight:700}
+.top-callout{background:var(--soft);border-radius:14px;padding:12px 14px;display:grid;gap:4px;font-size:.86rem}
+.top-callout b{font-weight:700}
+.top-callout small{color:var(--mute);font-size:.78rem}
+.contrib-sec{display:grid;gap:10px}
+.contrib-sec h4{font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--mute);font-weight:600}
+.contrib-stack{display:flex;height:12px;border-radius:99px;overflow:hidden;gap:2px;background:var(--line)}
+.contrib-stack span{display:block;height:100%;min-width:3px;cursor:pointer;transition:opacity .18s}
+.contrib-stack span.dim{opacity:.3}
+.contrib-list{list-style:none;padding:0;display:grid;gap:8px}
+.contrib-list li{padding:9px 10px;border:1px solid var(--line);border-radius:12px;display:grid;gap:6px;cursor:pointer;transition:border-color .15s,background .15s}
+.contrib-list li.hi{border-color:var(--pri);background:color-mix(in srgb,var(--pri) 8%,transparent)}
+.contrib-h{display:flex;align-items:center;gap:8px;font-size:.88rem}
+.contrib-h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.contrib-h .cnt{color:var(--mute);font-size:.76rem;white-space:nowrap}
+.contrib-h .val{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.contrib-h .pct{color:var(--pri);font-weight:700;font-variant-numeric:tabular-nums;min-width:44px;text-align:right;font-size:.82rem}
+.contrib-bar{height:6px;border-radius:99px;background:var(--line);overflow:hidden}
+.contrib-bar i{display:block;height:100%;border-radius:99px}
+
+/* import history */
+.imp-hist-list{list-style:none;padding:0}
+.imp-hist-list li{display:flex;align-items:flex-start;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
+.imp-hist-list li:last-child{border:0;padding-bottom:0}
+.imp-hist-list input[type=checkbox]{width:17px;height:17px;margin-top:3px;accent-color:var(--pri);-webkit-appearance:auto;appearance:auto;padding:0;flex:none;cursor:pointer}
+.imp-hist-main{flex:1;min-width:0;display:grid;gap:3px}
+.imp-hist-main b{font-weight:600;font-size:.92rem;word-break:break-word}
+.imp-hist-meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:.76rem;color:var(--mute)}
+
+
 

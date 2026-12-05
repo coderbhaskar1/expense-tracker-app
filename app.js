@@ -28,8 +28,9 @@ const ALLOW_KEY = 'et_allow_ok';
 
 const state = {
   token: null, exp: 0, sheetId: null, gids: {}, email: localStorage.lastEmail || '',
-  cats: [], txs: [], month: ym(new Date()), view: 'overview', pieType: 'output',
+  cats: [], txs: [], imports: [], month: ym(new Date()), view: 'overview', pieType: 'output',
   cmpA: null, cmpB: null, selecting: false, sel: new Set(),
+  filterCat: '', groupBy: 'date', sortAsc: false, impSel: new Set(), pieFocus: null,
   isAdmin: false, persisted: false, sessionExp: 0, admin: null,
   serverCaps: { persistent: false, allowlistConfigured: false, allowlistEnvDisabled: false }
 };
@@ -81,7 +82,7 @@ function saveDataCache() {
   if (!state.email || !state.sheetId) return;
   try {
     localStorage.setItem('et_cache:' + state.email, JSON.stringify({
-      sheetId: state.sheetId, gids: state.gids, cats: state.cats, txs: state.txs
+      sheetId: state.sheetId, gids: state.gids, cats: state.cats, txs: state.txs, imports: state.imports
     }));
   } catch { }
 }
@@ -95,6 +96,7 @@ function loadDataCache(email) {
     state.sheetId = d.sheetId; state.gids = d.gids || {};
     state.cats = Array.isArray(d.cats) ? d.cats : [];
     state.txs = Array.isArray(d.txs) ? d.txs : [];
+    state.imports = Array.isArray(d.imports) ? d.imports : [];
     $('sheetlink').href = 'https://docs.google.com/spreadsheets/d/' + state.sheetId;
     return true;
   } catch { return false; }
@@ -155,7 +157,8 @@ function handleAccessDenied(email) {
   if (state.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(state.token, () => {});
   clearTokenCache();
   if (email) try { localStorage.removeItem('et_cache:' + email); } catch { }
-  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
+  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], imports: [], filterCat: '', isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
+  state.impSel.clear();
   showApp(false);
   $('loginMsg').textContent = `Access restricted for ${bad}. Ask the admin to allowlist your email.`;
 }
@@ -193,7 +196,7 @@ async function refreshPersistentSession() {
       const d = await r.json();
       state.token = d.access_token;
       state.exp = Date.now() + ((d.expires_in || 3600) - 60) * 1000;
-      if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; }
+      if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.filterCat = ''; }
       state.email = d.email || state.email;
       localStorage.lastEmail = state.email;
       state.isAdmin = Boolean(d.isAdmin);
@@ -312,7 +315,7 @@ async function onToken(r) {
   try {
     const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + access_token } }).then(x => x.json());
     const email = (u.email || state.email || '').toLowerCase();
-    if (email && email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; }
+    if (email && email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.filterCat = ''; }
     state.token = access_token; state.exp = Date.now() + (expires_in - 60) * 1000; state.email = email;
     const check = await verifyAllowlist(access_token, { fresh: true });
     if (!check.allowed) { handleAccessDenied(email); return; }
@@ -324,7 +327,7 @@ async function onToken(r) {
   finally { loading(false); }
 }
 async function finishSignIn(d) {
-  if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; }
+  if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; state.imports = []; state.impSel.clear(); state.filterCat = ''; }
   state.token = d.access_token;
   state.exp = Date.now() + ((d.expires_in || 3600) - 60) * 1000;
   state.email = d.email || state.email;
@@ -358,8 +361,8 @@ function signOut() {
   if (state.email) try { localStorage.removeItem('et_cache:' + state.email); } catch { }
   clearTokenCache();
   fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ action: 'logout' }) }).catch(() => {});
-  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], selecting: false, isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
-  state.sel.clear();
+  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], imports: [], filterCat: '', selecting: false, isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
+  state.sel.clear(); state.impSel.clear();
   localStorage.removeItem('lastEmail'); state.email = '';
   $('signin').textContent = 'Sign in with Google'; $('otherAcct').classList.add('hidden'); $('loginMsg').textContent = '';
   showApp(false);
@@ -405,16 +408,36 @@ async function ensureSheet() {
   }
   state.sheetId = id;
   const meta = await api(`${S}${id}?fields=sheets.properties(sheetId,title)`);
+  state.gids = {};
   meta.sheets.forEach(s => state.gids[s.properties.title] = s.properties.sheetId);
   $('sheetlink').href = 'https://docs.google.com/spreadsheets/d/' + id;
 }
+async function ensureImportsSheet() {
+  if (state.gids.Imports !== undefined) return;
+  const res = await api(`${S}${state.sheetId}:batchUpdate`, {
+    method: 'POST',
+    body: JSON.stringify({ requests: [{ addSheet: { properties: { title: 'Imports' } } }] })
+  });
+  state.gids.Imports = res.replies?.[0]?.addSheet?.properties?.sheetId;
+  await api(`${S}${state.sheetId}/values/Imports!A1:F1?valueInputOption=RAW`, {
+    method: 'PUT',
+    body: JSON.stringify({ values: [['ImportID', 'ImportedAt', 'Source', 'FileName', 'Count', 'TxIDs']] })
+  });
+}
 async function load(rerender = true) {
-  const d = await api(`${S}${state.sheetId}/values:batchGet?ranges=Categories!A2:A&ranges=Transactions!A2:G`);
+  let url = `${S}${state.sheetId}/values:batchGet?ranges=Categories!A2:A&ranges=Transactions!A2:H`;
+  const hasImports = state.gids.Imports !== undefined;
+  if (hasImports) url += '&ranges=Imports!A2:F';
+  const d = await api(url);
   state.cats = (d.valueRanges[0].values || []).map((r, i) => ({ name: String(r[0] || '').trim(), row: i + 2 })).filter(c => c.name);
   state.txs = (d.valueRanges[1].values || []).map((r, i) => ({
     row: i + 2, id: r[0] || 'row' + (i + 2), date: r[1] || '', type: r[2] === 'input' ? 'input' : 'output',
-    cat: r[3] || 'Uncategorized', amt: parseFloat(r[4]) || 0, note: r[5] || '', ref: r[6] || ''
+    cat: r[3] || 'Uncategorized', amt: parseFloat(r[4]) || 0, note: r[5] || '', ref: r[6] || '', importId: r[7] || ''
   })).filter(t => t.date);
+  state.imports = hasImports ? (d.valueRanges[2]?.values || []).map((r, i) => ({
+    row: i + 2, id: r[0] || '', at: r[1] || '', source: r[2] || 'Import', fileName: r[3] || 'Statement',
+    count: parseInt(r[4], 10) || 0, txIds: String(r[5] || '').split(',').filter(Boolean)
+  })).filter(x => x.id) : [];
   saveDataCache();
   if (rerender) render();
 }
@@ -497,46 +520,100 @@ function render() {
   if (prevBulk && prevBulk !== '__new' && state.cats.some(c => c.name === prevBulk)) $('bulkCat').value = prevBulk;
   ({ overview: renderOverview, analytics: renderAnalytics, compare: renderCompare, manage: renderManage })[state.view]();
 }
-function renderOverview() {
-  const list = monthTx(state.month).sort((a, b) => b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0));
-  const visible = new Set(list.map(x => x.id));
-  for (const id of [...state.sel]) if (!visible.has(id)) state.sel.delete(id);
-  if (!list.length && state.selecting) { state.selecting = false; state.sel.clear(); }
+function visibleTx() {
+  const all = monthTx(state.month);
+  return state.filterCat ? all.filter(x => x.cat === state.filterCat) : all;
+}
+const shortDate = iso => new Date(iso + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 
-  const t = totals(list), p = totals(monthTx(shiftMonth(state.month, -1)));
+function renderOverview() {
+  const allMonth = monthTx(state.month);
+  const catCounts = new Map();
+  for (const x of allMonth) catCounts.set(x.cat, (catCounts.get(x.cat) || 0) + 1);
+  if (state.filterCat && !catCounts.has(state.filterCat)) state.filterCat = '';
+
+  const t = totals(allMonth), p = totals(monthTx(shiftMonth(state.month, -1)));
   const vs = '<span>vs last mo.</span>';
   $('stats').innerHTML = stat('Income', t.inc, 'in', badge(p.inc, t.inc, false) && badge(p.inc, t.inc, false) + vs)
     + stat('Expenses', t.exp, 'out', badge(p.exp, t.exp, true) && badge(p.exp, t.exp, true) + vs)
     + stat('Balance', t.bal, t.bal >= 0 ? 'in' : 'out', t.inc ? `${Math.round((t.bal / t.inc) * 100)}% saved` : '');
-  $('txCount').textContent = list.length ? list.length + ' items' : '';
+
+  // Filter & group/sort controls
+  $('txControls').classList.toggle('hidden', !allMonth.length);
+  $('filterCat').innerHTML = '<option value="">All categories</option>' +
+    [...catCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([c, n]) => `<option value="${esc(c)}">${esc(c)} (${n})</option>`).join('');
+  $('filterCat').value = state.filterCat;
+  $('groupBy').value = state.groupBy;
+  const showDir = state.groupBy === 'date' || state.groupBy === 'category';
+  $('sortDirBtn').classList.toggle('hidden', !showDir);
+  if (state.groupBy === 'date') $('sortDirBtn').textContent = state.sortAsc ? '↑ Oldest' : '↓ Newest';
+  else if (state.groupBy === 'category') $('sortDirBtn').textContent = state.sortAsc ? '↑ Z → A' : '↓ A → Z';
+
+  const list = state.filterCat ? allMonth.filter(x => x.cat === state.filterCat) : allMonth;
+  const visible = new Set(list.map(x => x.id));
+  for (const id of [...state.sel]) if (!visible.has(id)) state.sel.delete(id);
+  if (!list.length && state.selecting) { state.selecting = false; state.sel.clear(); }
+
+  if (!allMonth.length) $('txCount').textContent = '';
+  else if (state.filterCat) {
+    const ft = totals(list);
+    $('txCount').textContent = `${list.length} of ${allMonth.length}` + (ft.exp ? ` · −${fmt(ft.exp)}` : '') + (ft.inc ? ` · +${fmt(ft.inc)}` : '');
+  } else $('txCount').textContent = `${allMonth.length} items`;
+
   $('selectBtn').classList.toggle('hidden', !list.length);
   $('selectBtn').textContent = state.selecting ? 'Done' : 'Select';
   $('selAllWrap').classList.toggle('hidden', !state.selecting || !list.length);
 
-  const groups = new Map();
-  for (const x of list) { if (!groups.has(x.date)) groups.set(x.date, []); groups.get(x.date).push(x); }
-  const td = today(), yd = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); })();
+  const rowHtml = (x, showDateInSub) => {
+    const c = colorFor(x.cat), inc = x.type === 'input', picked = state.selecting && state.sel.has(x.id);
+    const subParts = [showDateInSub ? shortDate(x.date) : '', x.note || (showDateInSub ? '' : (inc ? 'Income' : 'Expense'))].filter(Boolean);
+    return `<li class="tx${picked ? ' selected' : ''}" data-id="${esc(x.id)}" role="button" tabindex="0" aria-label="${state.selecting ? 'Toggle selection' : 'Edit'}">${state.selecting ? `<input type="checkbox" class="tx-chk" aria-label="Select" ${picked ? 'checked' : ''}>` : ''}<span class="badge" style="background:${c}22;color:${c}">${esc(x.cat.charAt(0).toUpperCase())}</span>
+      <div class="tx-main"><b>${esc(x.cat)}</b><small>${esc(subParts.join(' · ') || (inc ? 'Income' : 'Expense'))}</small></div>
+      <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : '−'}${fmt(x.amt)}</span>${state.selecting ? '' : '<span class="chev">›</span>'}</li>`;
+  };
+
   let html = '';
-  for (const [date, items] of groups) {
-    const d = new Date(date + 'T00:00'), net = totals(items);
-    const main = date === td ? 'Today' : date === yd ? 'Yesterday' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: date.slice(0, 4) === td.slice(0, 4) ? undefined : 'numeric' });
-    const dayHead = state.selecting
-      ? `<label class="dd"><input type="checkbox" class="day-chk" data-date="${esc(date)}" aria-label="Select ${esc(main)}">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></label>`
-      : `<span class="dd">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>`;
-    html += `<li class="day-group"><div class="day-h">${dayHead}
-      <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${net.exp ? `<span class="out">−${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">`;
-    for (const x of items) {
-      const c = colorFor(x.cat), inc = x.type === 'input', picked = state.selecting && state.sel.has(x.id);
-      html += `<li class="tx${picked ? ' selected' : ''}" data-id="${esc(x.id)}" role="button" tabindex="0" aria-label="${state.selecting ? 'Toggle selection' : 'Edit'}">${state.selecting ? `<input type="checkbox" class="tx-chk" aria-label="Select" ${picked ? 'checked' : ''}>` : ''}<span class="badge" style="background:${c}22;color:${c}">${esc(x.cat.charAt(0).toUpperCase())}</span>
-        <div class="tx-main"><b>${esc(x.cat)}</b><small>${esc(x.note) || (inc ? 'Income' : 'Expense')}</small></div>
-        <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : '−'}${fmt(x.amt)}</span>${state.selecting ? '' : '<span class="chev">›</span>'}</li>`;
+  if (!list.length) {
+    html = allMonth.length
+      ? '<li class="empty">No transactions match this filter.</li>'
+      : '<li class="empty">No transactions in this month.<br>Tap + to add one.</li>';
+  } else if (state.groupBy === 'date') {
+    const sorted = [...list].sort((a, b) => (state.sortAsc ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)) || (b.row || 0) - (a.row || 0));
+    const groups = new Map();
+    for (const x of sorted) { if (!groups.has(x.date)) groups.set(x.date, []); groups.get(x.date).push(x); }
+    const td = today(), yd = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); })();
+    for (const [date, items] of groups) {
+      const d = new Date(date + 'T00:00'), net = totals(items);
+      const main = date === td ? 'Today' : date === yd ? 'Yesterday' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: date.slice(0, 4) === td.slice(0, 4) ? undefined : 'numeric' });
+      const head = state.selecting
+        ? `<label class="dd"><input type="checkbox" class="day-chk" data-gtype="date" data-gval="${esc(date)}" aria-label="Select ${esc(main)}">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></label>`
+        : `<span class="dd">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>`;
+      html += `<li class="day-group"><div class="day-h">${head}
+        <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${net.exp ? `<span class="out">−${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, false)).join('')}</ul></li>`;
     }
-    html += '</ul></li>';
+  } else if (state.groupBy === 'category') {
+    const groups = new Map();
+    for (const x of list) { if (!groups.has(x.cat)) groups.set(x.cat, []); groups.get(x.cat).push(x); }
+    const keys = [...groups.keys()].sort((a, b) => state.sortAsc ? b.localeCompare(a) : a.localeCompare(b));
+    for (const cat of keys) {
+      const items = groups.get(cat).sort((a, b) => b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0));
+      const net = totals(items), col = colorFor(cat);
+      const label = `<span class="dot" style="background:${col}"></span>${esc(cat)}<span>${items.length}</span>`;
+      const head = state.selecting
+        ? `<label class="dd"><input type="checkbox" class="day-chk" data-gtype="cat" data-gval="${esc(cat)}" aria-label="Select ${esc(cat)}">${label}</label>`
+        : `<span class="dd">${label}</span>`;
+      html += `<li class="day-group"><div class="day-h">${head}
+        <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${net.exp ? `<span class="out">−${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, true)).join('')}</ul></li>`;
+    }
+  } else {
+    const sorted = [...list].sort((a, b) => (state.groupBy === 'max' ? b.amt - a.amt : a.amt - b.amt) || b.date.localeCompare(a.date));
+    html = `<li class="flat-list"><ul class="tx-list">${sorted.map(x => rowHtml(x, true)).join('')}</ul></li>`;
   }
-  $('txList').innerHTML = html || '<li class="empty">No transactions in this month.<br>Tap + to add one.</li>';
+  $('txList').innerHTML = html;
   syncBulkUI(list);
 }
-function syncBulkUI(list = monthTx(state.month)) {
+function syncBulkUI(list = visibleTx()) {
   const on = state.selecting && state.view === 'overview' && list.length > 0;
   document.body.classList.toggle('selecting', on);
   $('bulkBar').classList.toggle('hidden', !on);
@@ -554,10 +631,10 @@ function syncBulkUI(list = monthTx(state.month)) {
     li.classList.toggle('selected', picked);
     const cb = li.querySelector('.tx-chk'); if (cb) cb.checked = picked;
   });
-  const byDate = new Map();
-  for (const x of list) { if (!byDate.has(x.date)) byDate.set(x.date, []); byDate.get(x.date).push(x.id); }
   $('txList').querySelectorAll('.day-chk').forEach(cb => {
-    const ids = byDate.get(cb.dataset.date) || [], hit = ids.filter(id => state.sel.has(id)).length;
+    const type = cb.dataset.gtype, val = cb.dataset.gval;
+    const ids = list.filter(x => (type === 'cat' ? x.cat : x.date) === val).map(x => x.id);
+    const hit = ids.filter(id => state.sel.has(id)).length;
     cb.checked = hit === ids.length && ids.length > 0;
     cb.indeterminate = hit > 0 && hit < ids.length;
   });
@@ -569,7 +646,9 @@ function setSelecting(on) {
 }
 function renderAnalytics() {
   const m = state.month, list = monthTx(m), prev = shiftMonth(m, -1);
-  $('pie').innerHTML = donut([...byCat(list, state.pieType)].sort((a, b) => b[1] - a[1]));
+  const pieEntries = [...byCat(list, state.pieType)].sort((a, b) => b[1] - a[1]);
+  $('pie').innerHTML = donut(pieEntries);
+  $('pieHint').classList.toggle('hidden', !pieEntries.length);
   $('prevLabel').textContent = monthName(prev, 1);
   $('changes').innerHTML = compareRows(prev, m, 'output');
   const y = m.slice(0, 4); $('yearLabel').textContent = y;
@@ -584,6 +663,81 @@ function renderAnalytics() {
     label: (i === 0 || (i + 1) % 5 === 0) ? i + 1 : '', cls: `${m}-${p2(i + 1)}` === td ? 'today' : '',
     vals: [{ v, title: `${i + 1} ${monthName(m, 1)}: ${fmt(v)}` }]
   })));
+  if ($('pieDialog').open) renderPieModal();
+}
+function openPieModal() {
+  state.pieFocus = null;
+  document.querySelector(`input[name=pieDlgType][value=${state.pieType}]`).checked = true;
+  renderPieModal();
+  $('pieDialog').showModal();
+}
+function renderPieModal() {
+  const m = state.month, type = state.pieType, list = monthTx(m).filter(t => t.type === type);
+  const label = type === 'input' ? 'Income' : 'Expense';
+  $('pieDlgTitle').textContent = `${label} breakdown`;
+  $('pieDlgSub').textContent = monthName(m);
+  const map = new Map();
+  for (const t of list) {
+    const cur = map.get(t.cat) || { cat: t.cat, val: 0, count: 0 };
+    cur.val += t.amt; cur.count++; map.set(t.cat, cur);
+  }
+  const items = [...map.values()].sort((a, b) => b.val - a.val);
+  const total = items.reduce((a, x) => a + x.val, 0);
+  if (!total) {
+    $('pieDlgBody').innerHTML = `<p class="empty">No ${label.toLowerCase()} recorded in ${esc(monthName(m))}.</p>`;
+    return;
+  }
+  if (state.pieFocus && !map.has(state.pieFocus)) state.pieFocus = null;
+  const focused = state.pieFocus ? map.get(state.pieFocus) : null;
+  const R = 44, C = 2 * Math.PI * R, gap = items.length > 1 ? 1.1 : 0; let off = 0;
+  const segs = items.map(x => {
+    const len = x.val / total * C, pct = (x.val / total * 100).toFixed(1);
+    const cls = state.pieFocus ? (state.pieFocus === x.cat ? 'hi' : 'dim') : '';
+    const s = `<circle class="${cls}" data-pcat="${esc(x.cat)}" r="${R}" cx="60" cy="60" fill="none" stroke="${colorFor(x.cat)}" stroke-width="16" stroke-dasharray="${Math.max(len - gap, .5)} ${C}" stroke-dashoffset="${-off}"><title>${esc(x.cat)}: ${fmt(x.val)} (${pct}%)</title></circle>`;
+    off += len; return s;
+  }).join('');
+
+  const top = items[0], topPct = (top.val / total * 100).toFixed(1);
+  const top3Pct = items.length >= 3 ? (items.slice(0, 3).reduce((a, x) => a + x.val, 0) / total * 100).toFixed(1) : null;
+  const centerTop = focused ? (focused.cat.length > 14 ? focused.cat.slice(0, 13) + '…' : focused.cat) : `Total ${label}`;
+  const centerVal = fmt(focused ? focused.val : total);
+  const centerPct = focused ? `${(focused.val / total * 100).toFixed(1)}% of total` : `${list.length} transaction${list.length === 1 ? '' : 's'}`;
+
+  $('pieDlgBody').innerHTML = `
+    <div class="donut-lg">
+      <svg viewBox="0 0 120 120" role="img"><g transform="rotate(-90 60 60)">${segs}</g>
+        <text x="60" y="49" class="d-cat">${esc(centerTop)}</text>
+        <text x="60" y="64" class="d-val">${esc(centerVal)}</text>
+        <text x="60" y="75" class="d-pct">${esc(centerPct)}</text>
+      </svg>
+      <p class="muted small center">${focused ? 'Tap the highlighted slice again to show total' : 'Tap any slice or category to inspect'}</p>
+    </div>
+    <div class="top-callout">
+      <div><span class="dot" style="background:${colorFor(top.cat)};margin-right:6px"></span>Largest ${label.toLowerCase()}: <b>${esc(top.cat)}</b> — <b>${fmt(top.val)}</b> (${topPct}%)</div>
+      ${top3Pct ? `<small>Top 3 categories (${items.slice(0, 3).map(x => esc(x.cat)).join(', ')}) contribute <b>${top3Pct}%</b> of total ${label.toLowerCase()}.</small>` : `<small>${items.length} categor${items.length === 1 ? 'y' : 'ies'} across ${list.length} transaction${list.length === 1 ? '' : 's'}.</small>`}
+    </div>
+    <div class="contrib-sec">
+      <h4>Contribution to total ${label.toLowerCase()}</h4>
+      <div class="contrib-stack">${items.map(x => {
+        const pct = (x.val / total * 100).toFixed(2);
+        const cls = state.pieFocus && state.pieFocus !== x.cat ? 'dim' : '';
+        return `<span class="${cls}" data-pcat="${esc(x.cat)}" style="width:${pct}%;background:${colorFor(x.cat)}" title="${esc(x.cat)}: ${(x.val / total * 100).toFixed(1)}%"></span>`;
+      }).join('')}</div>
+      <ul class="contrib-list">${items.map((x, idx) => {
+        const pct = (x.val / total * 100);
+        const hi = state.pieFocus === x.cat ? 'hi' : '';
+        return `<li class="${hi}" data-pcat="${esc(x.cat)}">
+          <div class="contrib-h">
+            <span class="dot" style="background:${colorFor(x.cat)}"></span>
+            <b>${idx + 1}. ${esc(x.cat)}</b>
+            <span class="cnt">${x.count} tx</span>
+            <span class="val">${fmt(x.val)}</span>
+            <span class="pct">${pct.toFixed(1)}%</span>
+          </div>
+          <div class="contrib-bar"><i style="width:${pct.toFixed(2)}%;background:${colorFor(x.cat)}"></i></div>
+        </li>`;
+      }).join('')}</ul>
+    </div>`;
 }
 function renderCompare() {
   if (!state.cmpB) { state.cmpB = state.month; state.cmpA = shiftMonth(state.month, -12); }
@@ -603,7 +757,48 @@ function renderManage() {
   $('sessionInfo').textContent = state.persisted && state.sessionExp
     ? `Persistent session active · expires ${new Date(state.sessionExp).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
     : (isPWA() ? 'Cached for 1 hour (set GOOGLE_CLIENT_SECRET in Vercel for 30-day login)' : '');
+  renderImportHistory();
   renderAdmin();
+}
+function importMatchedTxs(impRec) {
+  const idSet = new Set(impRec.txIds || []);
+  return state.txs.filter(t => (t.importId && t.importId === impRec.id) || idSet.has(t.id));
+}
+function renderImportHistory() {
+  const list = [...state.imports].sort((a, b) => b.at.localeCompare(a.at));
+  const validIds = new Set(list.map(x => x.id));
+  for (const id of [...state.impSel]) if (!validIds.has(id)) state.impSel.delete(id);
+  $('impHistCount').textContent = list.length ? `${list.length} import${list.length === 1 ? '' : 's'}` : '';
+  $('impHistAllWrap').classList.toggle('hidden', !list.length);
+  if (!list.length) {
+    $('impHistUndo').classList.add('hidden');
+    $('impHistList').innerHTML = '<li class="empty">No imports yet. Imported files appear here so you can undo them anytime.</li>';
+    return;
+  }
+  $('impHistList').innerHTML = list.map(x => {
+    const rem = importMatchedTxs(x).length;
+    const when = x.at ? new Date(x.at).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    const countTxt = rem === x.count ? `${rem} txn${rem === 1 ? '' : 's'}` : `${rem} of ${x.count} remaining`;
+    return `<li data-impid="${esc(x.id)}">
+      <input type="checkbox" class="imp-hist-chk" aria-label="Select ${esc(x.fileName)}" ${state.impSel.has(x.id) ? 'checked' : ''}>
+      <div class="imp-hist-main">
+        <b>${esc(x.fileName)}</b>
+        <div class="imp-hist-meta"><span class="tag">${esc(x.source)}</span><span>${countTxt}</span>${when ? `<span>· ${esc(when)}</span>` : ''}</div>
+      </div>
+    </li>`;
+  }).join('');
+  syncImportHistoryUI(list);
+}
+function syncImportHistoryUI(list = state.imports) {
+  const n = state.impSel.size;
+  $('impHistAll').checked = n === list.length && list.length > 0;
+  $('impHistAll').indeterminate = n > 0 && n < list.length;
+  $('impHistUndo').classList.toggle('hidden', !n);
+  if (n) {
+    const txSet = new Set();
+    for (const x of list) if (state.impSel.has(x.id)) importMatchedTxs(x).forEach(t => txSet.add(t.id));
+    $('impHistUndo').textContent = `Undo ${n} (${txSet.size} txn${txSet.size === 1 ? '' : 's'})`;
+  }
 }
 function renderAdmin() {
   const card = $('adminCard');
@@ -658,7 +853,7 @@ function setView(v) {
 }
 function setMonth(m) {
   if (!validMonth(m)) return;
-  state.month = m; state.selecting = false; state.sel.clear(); $('bulkCat').value = '';
+  state.month = m; state.selecting = false; state.sel.clear(); $('bulkCat').value = ''; state.filterCat = '';
   render();
 }
 
@@ -731,6 +926,7 @@ async function startImport(file) {
     const sig = new Set(state.txs.map(t => `${t.date}|${t.amt}|${t.type}|${t.note.toLowerCase()}`));
     imp = {
       source,
+      fileName: file.name || `${source} statement`,
       rows: rows.sort((a, b) => b.date.localeCompare(a.date)).map(r => {
         const dup = refs.has(r.ref) || sig.has(`${r.date}|${r.amt}|${r.type}|${r.merchant.toLowerCase()}`);
         let cat;
@@ -794,15 +990,51 @@ async function doImport() {
         method: 'POST', body: JSON.stringify({ values: newCats.map(c => [c]) })
       });
     }
-    await api(`${S}${state.sheetId}/values/Transactions!G1?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['Ref']] }) });
-    const values = rows.map(r => [crypto.randomUUID(), r.date, r.type, r.cat, r.amt, r.merchant || r.desc, r.ref]);
-    await api(`${S}${state.sheetId}/values/Transactions!A:G:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values }) });
+    await ensureImportsSheet();
+    await api(`${S}${state.sheetId}/values/Transactions!G1:H1?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['Ref', 'ImportID']] }) });
+    const importId = crypto.randomUUID(), txIds = [];
+    const values = rows.map(r => {
+      const id = crypto.randomUUID();
+      txIds.push(id);
+      return [id, r.date, r.type, r.cat, r.amt, r.merchant || r.desc, r.ref, importId];
+    });
+    await api(`${S}${state.sheetId}/values/Transactions!A:H:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values }) });
+    let txIdsStr = txIds.join(',');
+    if (txIdsStr.length > 45000) txIdsStr = txIdsStr.slice(0, 45000).replace(/,[^,]*$/, '');
+    await api(`${S}${state.sheetId}/values/Imports!A:F:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+      method: 'POST',
+      body: JSON.stringify({ values: [[importId, new Date().toISOString(), imp.source, imp.fileName, rows.length, txIdsStr]] })
+    });
     $('importDialog').close();
     await load(false);
     state.month = rows[0].date.slice(0, 7); setView('overview');
     toast(`Imported ${rows.length} transaction${rows.length > 1 ? 's' : ''}` + (newCats.length ? ` (+${newCats.length} categories)` : ''));
   } catch (e) { toast(e.message, true); }
   finally { $('impGo').disabled = false; loading(false); }
+}
+async function undoSelectedImports() {
+  const impIds = new Set(state.impSel);
+  if (!impIds.size) return;
+  const selectedImps = state.imports.filter(x => impIds.has(x.id));
+  if (!selectedImps.length) { state.impSel.clear(); renderImportHistory(); return; }
+  const txPreview = new Set();
+  for (const x of selectedImps) importMatchedTxs(x).forEach(t => txPreview.add(t.id));
+  const target = selectedImps.length === 1 ? `"${selectedImps[0].fileName}"` : `${selectedImps.length} selected imports`;
+  if (!confirm(`Undo ${target}?\nThis will remove ${txPreview.size} transaction${txPreview.size === 1 ? '' : 's'} brought in by ${selectedImps.length === 1 ? 'this import' : 'these imports'}.`)) return;
+  $('impHistUndo').disabled = true; loading(true);
+  try {
+    await load(false); // fresh row numbers before deleting
+    const matchedImps = state.imports.filter(x => impIds.has(x.id));
+    const txIdSet = new Set();
+    for (const x of matchedImps) (x.txIds || []).forEach(id => txIdSet.add(id));
+    const matchedTxs = state.txs.filter(t => (t.importId && impIds.has(t.importId)) || txIdSet.has(t.id));
+    if (matchedTxs.length) await deleteRows('Transactions', matchedTxs.map(t => t.row));
+    if (matchedImps.length) await deleteRows('Imports', matchedImps.map(x => x.row));
+    state.impSel.clear();
+    await load();
+    toast(`Undid ${matchedImps.length} import${matchedImps.length === 1 ? '' : 's'} (${matchedTxs.length} transaction${matchedTxs.length === 1 ? '' : 's'} removed)`);
+  } catch (e) { toast(e.message, true); }
+  finally { $('impHistUndo').disabled = false; loading(false); }
 }
 
 /* ---------- Events ---------- */
@@ -821,11 +1053,34 @@ function bind() {
   };
   $('monthInput').onchange = e => setMonth(e.target.value);
   $('pieSeg').onchange = e => { state.pieType = e.target.value; renderAnalytics(); };
+  const tryOpenPie = () => { if (byCat(monthTx(state.month), state.pieType).size) openPieModal(); };
+  $('pie').onclick = tryOpenPie;
+  $('pie').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tryOpenPie(); } };
+  $('closePieDlg').onclick = () => $('pieDialog').close();
+  $('pieDialog').onclick = e => { if (e.target === $('pieDialog')) $('pieDialog').close(); };
+  $('pieDlgSeg').onchange = e => {
+    state.pieType = e.target.value;
+    state.pieFocus = null;
+    const mainRadio = document.querySelector(`input[name=pieType][value=${state.pieType}]`);
+    if (mainRadio) mainRadio.checked = true;
+    renderAnalytics();
+  };
+  $('pieDlgBody').onclick = e => {
+    const el = e.target.closest('[data-pcat]');
+    if (!el) return;
+    const cat = el.dataset.pcat;
+    state.pieFocus = state.pieFocus === cat ? null : cat;
+    renderPieModal();
+  };
   $('hist').onclick = e => { const c = e.target.closest('[data-month]'); if (c) setMonth(c.dataset.month); };
   $('cmpA').onchange = e => { if (validMonth(e.target.value)) { state.cmpA = e.target.value; renderCompare(); } };
   $('cmpB').onchange = e => { if (validMonth(e.target.value)) { state.cmpB = e.target.value; renderCompare(); } };
   $('swapCmp').onclick = () => { [state.cmpA, state.cmpB] = [state.cmpB, state.cmpA]; renderCompare(); };
   $('cmpPresets').onclick = e => { const p = e.target.dataset.p; if (!p) return; state.cmpA = shiftMonth(state.cmpB, p === 'prev' ? -1 : -12); renderCompare(); };
+
+  $('filterCat').onchange = e => { state.filterCat = e.target.value; renderOverview(); };
+  $('groupBy').onchange = e => { state.groupBy = e.target.value; state.sortAsc = false; renderOverview(); };
+  $('sortDirBtn').onclick = () => { state.sortAsc = !state.sortAsc; renderOverview(); };
 
   $('fab').onclick = openAdd;
   $('closeDlg').onclick = () => $('txDialog').close();
@@ -854,7 +1109,7 @@ function bind() {
       } else {
         const id = crypto.randomUUID();
         await api(`${S}${state.sheetId}/values/Transactions!A:F:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [[id, data.date, data.type, data.cat, data.amt, data.note]] }) });
-        state.txs.push({ ...data, id, row: null, ref: '' });
+        state.txs.push({ ...data, id, row: null, ref: '', importId: '' });
       }
       $('txDialog').close();
       if (!data.date.startsWith(state.month)) state.month = data.date.slice(0, 7);
@@ -873,7 +1128,43 @@ function bind() {
       $('txDialog').close(); render(); toast('Deleted');
     } catch (err) { toast(err.message, true); } finally { loading(false); }
   };
+
+  // Long-press on a transaction row enters bulk selection mode
+  let lpTimer = null, lpLi = null, lpX = 0, lpY = 0, suppressClick = false;
+  const clearLP = () => {
+    if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+    if (lpLi) { lpLi.classList.remove('pressing'); lpLi = null; }
+  };
+  $('txList').addEventListener('pointerdown', e => {
+    suppressClick = false;
+    if (state.selecting || e.button > 0) return;
+    const li = e.target.closest('.tx'); if (!li) return;
+    clearLP();
+    lpLi = li; lpX = e.clientX; lpY = e.clientY;
+    li.classList.add('pressing');
+    lpTimer = setTimeout(() => {
+      const id = li.dataset.id;
+      clearLP();
+      suppressClick = true;
+      state.selecting = true;
+      state.sel.add(id);
+      if (navigator.vibrate) try { navigator.vibrate(15); } catch { }
+      render();
+    }, 450);
+  });
+  $('txList').addEventListener('pointermove', e => {
+    if (!lpTimer) return;
+    if (Math.hypot(e.clientX - lpX, e.clientY - lpY) > 10) clearLP();
+  });
+  const endLP = () => {
+    clearLP();
+    if (suppressClick) setTimeout(() => { suppressClick = false; }, 120);
+  };
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => $('txList').addEventListener(ev, endLP));
+  $('txList').addEventListener('contextmenu', e => { if (e.target.closest('.tx')) e.preventDefault(); });
+
   const openRow = e => {
+    if (suppressClick) { suppressClick = false; return; }
     const li = e.target.closest('.tx'); if (!li) return;
     if (state.selecting) {
       if (e.target.matches('input')) return;
@@ -893,9 +1184,10 @@ function bind() {
       if (e.target.checked) state.sel.add(li.dataset.id); else state.sel.delete(li.dataset.id);
       syncBulkUI();
     } else if (e.target.classList.contains('day-chk')) {
-      const date = e.target.dataset.date;
-      for (const x of monthTx(state.month)) if (x.date === date) e.target.checked ? state.sel.add(x.id) : state.sel.delete(x.id);
-      syncBulkUI();
+      const gtype = e.target.dataset.gtype, gval = e.target.dataset.gval;
+      const list = visibleTx();
+      for (const x of list) if ((gtype === 'cat' ? x.cat : x.date) === gval) e.target.checked ? state.sel.add(x.id) : state.sel.delete(x.id);
+      syncBulkUI(list);
     }
   };
   $('txList').onkeydown = e => {
@@ -906,7 +1198,7 @@ function bind() {
   // Bulk operations
   $('selectBtn').onclick = () => setSelecting(!state.selecting);
   $('selAll').onchange = e => {
-    const list = monthTx(state.month);
+    const list = visibleTx();
     if (e.target.checked) list.forEach(x => state.sel.add(x.id)); else state.sel.clear();
     syncBulkUI(list);
   };
@@ -953,7 +1245,7 @@ function bind() {
   };
   addEventListener('keydown', e => { if (e.key === 'Escape' && state.selecting && !document.querySelector('dialog[open]')) setSelecting(false); });
 
-  // Statement import
+  // Statement import & import history
   document.querySelectorAll('[data-imp]').forEach(b => b.onclick = () => {
     const kind = b.dataset.imp;
     $('impFile').accept = kind === 'pdf'
@@ -980,6 +1272,30 @@ function bind() {
     syncImport(); toast('Category applied to selected');
   };
   $('impGo').onclick = doImport;
+  $('impHistList').onchange = e => {
+    if (!e.target.classList.contains('imp-hist-chk')) return;
+    const li = e.target.closest('li[data-impid]'); if (!li) return;
+    if (e.target.checked) state.impSel.add(li.dataset.impid); else state.impSel.delete(li.dataset.impid);
+    syncImportHistoryUI();
+  };
+  $('impHistList').onclick = e => {
+    if (e.target.matches('input')) return;
+    const li = e.target.closest('li[data-impid]'); if (!li) return;
+    const id = li.dataset.impid;
+    if (state.impSel.has(id)) state.impSel.delete(id); else state.impSel.add(id);
+    const cb = li.querySelector('.imp-hist-chk'); if (cb) cb.checked = state.impSel.has(id);
+    syncImportHistoryUI();
+  };
+  $('impHistAll').onchange = e => {
+    if (e.target.checked) state.imports.forEach(x => state.impSel.add(x.id));
+    else state.impSel.clear();
+    $('impHistList').querySelectorAll('li[data-impid]').forEach(li => {
+      const cb = li.querySelector('.imp-hist-chk');
+      if (cb) cb.checked = state.impSel.has(li.dataset.impid);
+    });
+    syncImportHistoryUI();
+  };
+  $('impHistUndo').onclick = undoSelectedImports;
   $('catform').onsubmit = async e => { e.preventDefault(); if (await addCategory($('newcat').value)) $('newcat').value = ''; };
   $('catList').onclick = async e => {
     const name = e.target.dataset?.cat; if (!name) return;

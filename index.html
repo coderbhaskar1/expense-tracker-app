@@ -56,6 +56,16 @@
           <button type="button" class="link-btn hidden" id="selectBtn">Select</button>
         </span>
       </h3>
+      <div class="tx-controls hidden" id="txControls">
+        <select id="filterCat" aria-label="Filter by category"></select>
+        <select id="groupBy" aria-label="Group or sort transactions">
+          <option value="date">Group: Date</option>
+          <option value="category">Group: Category</option>
+          <option value="max">Sort: Highest</option>
+          <option value="min">Sort: Lowest</option>
+        </select>
+        <button type="button" class="btn ghost dir-btn" id="sortDirBtn" title="Toggle order">↓ Newest</button>
+      </div>
       <ul id="txList" class="tx-list"></ul>
     </div>
   </section>
@@ -69,7 +79,8 @@
           <label><input type="radio" name="pieType" value="input"><span>Income</span></label>
         </span>
       </h3>
-      <div id="pie"></div>
+      <div id="pie" class="pie-trigger" role="button" tabindex="0" aria-label="Open detailed category breakdown"></div>
+      <p class="muted small center hint hidden" id="pieHint">Tap chart for detailed breakdown ↗</p>
     </div>
     <div class="card"><h3><span>Change by category vs <span id="prevLabel"></span></span></h3><div id="changes"></div></div>
     <div class="card"><h3><span>Income vs expense · <span id="yearLabel"></span></span>
@@ -109,6 +120,16 @@
         <button class="btn ghost" data-imp="csv">PhonePe CSV</button>
         <button class="btn ghost" data-imp="xlsx">Money Manager Excel</button>
       </div>
+    </div>
+    <div class="card" id="importHistCard">
+      <h3>
+        <span>Import history <small id="impHistCount"></small></span>
+        <span class="tx-tools">
+          <label class="chk sm hidden" id="impHistAllWrap"><input type="checkbox" id="impHistAll"> All</label>
+          <button type="button" class="btn ghost danger small-btn hidden" id="impHistUndo">Undo selected</button>
+        </span>
+      </h3>
+      <ul class="imp-hist-list" id="impHistList"></ul>
     </div>
     <div class="card hidden" id="adminCard">
       <h3>
@@ -164,6 +185,22 @@
 </div>
 
 <button id="fab" class="fab hidden" aria-label="Add transaction">+</button>
+
+<dialog id="pieDialog">
+  <div class="sheet wide pie-sheet">
+    <div class="sheet-h">
+      <div><b id="pieDlgTitle" tabindex="-1" autofocus>Breakdown</b><small id="pieDlgSub" class="muted small" style="display:block"></small></div>
+      <div class="pie-dlg-r">
+        <span class="seg sm" id="pieDlgSeg">
+          <label><input type="radio" name="pieDlgType" value="output" checked><span>Expense</span></label>
+          <label><input type="radio" name="pieDlgType" value="input"><span>Income</span></label>
+        </span>
+        <button type="button" class="icon-btn" id="closePieDlg" aria-label="Close">✕</button>
+      </div>
+    </div>
+    <div class="pie-body" id="pieDlgBody"></div>
+  </div>
+</dialog>
 
 <dialog id="importDialog">
   <div class="sheet wide">

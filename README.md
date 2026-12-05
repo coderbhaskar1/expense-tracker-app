@@ -9,12 +9,12 @@ scope — the app can only touch files it created).
 - Google sign-in, data stored privately in each user's own Google Sheet
 - Custom categories (add or delete; you can also create one while adding a transaction)
 - Income (`input`) and expense (`output`) transactions; tap any transaction to edit or delete it
-- Bulk select transactions (individual, by day, or all in a month) to delete in bulk or move to another category
-- Transactions grouped by date, with daily totals
+- Bulk select transactions by **long-pressing** any transaction row (or tapping the **Select** button) to select individual items, whole groups, or all filtered transactions to delete in bulk or move to another category
+- Filter transactions by category, and organize them by **Date** (newest ↔ oldest), **Category** (A → Z ↔ Z → A), **Highest amount**, or **Lowest amount**
 - Import from a **Google Pay** statement (PDF), **PhonePe** statement (CSV), or **Money Manager** export (Excel `.xlsx`),
-  with a review step, automatic category matching/creation, and duplicate detection (re-importing the same file is safe)
+  with a review step, automatic category matching/creation, duplicate detection (re-importing the same file is safe), and an **Import history** log in **Manage** where you can select one or multiple past imports and **Undo** them cleanly
 - Month view with previous/next arrows and a month picker
-- Analytics: category donut (expense or income), change per category vs the previous month,
+- Analytics: interactive category donut (expense or income) — tap the pie chart to open a larger **breakdown view** highlighting your largest category and each category's exact contribution to total spend — plus change per category vs the previous month,
   12-month income-vs-expense histogram, and a daily spending histogram
 - Compare any two months (e.g. Jan 2026 vs Jan 2025), with % change per category
 - Light and dark themes
@@ -120,5 +120,6 @@ When changing frontend files, bump `VERSION` in `sw.js` so installed PWAs update
 - **iPhone (Safari):** tap Share → *Add to Home Screen*.
 
 ## Sheet Layout
-- `Transactions`: ID, Date, Type (`input` = income, `output` = expense), Category, Amount, Note, Ref (statement transaction ID, used to skip duplicates)
+- `Transactions`: ID, Date, Type (`input` = income, `output` = expense), Category, Amount, Note, Ref (statement transaction ID, used to skip duplicates), ImportID (links imported rows back to their import history entry)
 - `Categories`: Name
+- `Imports`: ImportID, ImportedAt, Source, FileName, Count, TxIDs (auto-created on first import; powers multi-import Undo)
