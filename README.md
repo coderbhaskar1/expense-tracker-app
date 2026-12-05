@@ -11,8 +11,8 @@ scope — the app can only touch files it created).
 - Income (`input`) and expense (`output`) transactions; tap any transaction to edit or delete it
 - Bulk select transactions (individual, by day, or all in a month) to delete in bulk or move to another category
 - Transactions grouped by date, with daily totals
-- Import from a **Google Pay** statement (PDF) or **PhonePe** statement (CSV), with a review step,
-  automatic category suggestions, and duplicate detection (re-importing the same file is safe)
+- Import from a **Google Pay** statement (PDF), **PhonePe** statement (CSV), or **Money Manager** export (Excel `.xlsx`),
+  with a review step, automatic category matching/creation, and duplicate detection (re-importing the same file is safe)
 - Month view with previous/next arrows and a month picker
 - Analytics: category donut (expense or income), change per category vs the previous month,
   12-month income-vs-expense histogram, and a daily spending histogram

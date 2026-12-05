@@ -725,23 +725,38 @@ async function startImport(file) {
     const { source, rows } = await importer.parseStatement(file);
     // Unknown merchants go to "Other" rather than a random category.
     if (!state.cats.some(c => /^(other|others|miscellaneous|misc|uncategorized)$/i.test(c.name))) await addCategory('Other', true);
+    const existingByLower = new Map(state.cats.map(c => [c.name.toLowerCase(), c.name]));
+    const newCatMap = new Map();
     const refs = new Set(state.txs.map(t => t.ref).filter(Boolean));
     const sig = new Set(state.txs.map(t => `${t.date}|${t.amt}|${t.type}|${t.note.toLowerCase()}`));
     imp = {
-      source, rows: rows.sort((a, b) => b.date.localeCompare(a.date)).map(r => {
+      source,
+      rows: rows.sort((a, b) => b.date.localeCompare(a.date)).map(r => {
         const dup = refs.has(r.ref) || sig.has(`${r.date}|${r.amt}|${r.type}|${r.merchant.toLowerCase()}`);
-        return { ...r, cat: guessCategory(r), dup, sel: !dup && !r.self };
-      })
+        let cat;
+        if (r.cat) {
+          const low = r.cat.toLowerCase();
+          if (existingByLower.has(low)) cat = existingByLower.get(low);
+          else {
+            if (!newCatMap.has(low)) newCatMap.set(low, r.cat);
+            cat = newCatMap.get(low);
+          }
+        } else {
+          cat = guessCategory(r);
+        }
+        return { ...r, cat, dup, sel: !dup && !r.self };
+      }),
+      newCats: [...newCatMap.values()].sort()
     };
     renderImport(); $('importDialog').showModal();
   } catch (e) { toast(e.message || 'Could not read this file', true); }
   finally { loading(false); $('impFile').value = ''; }
 }
 function renderImport() {
-  const r = imp.rows, d = r.filter(x => x.dup).length;
+  const r = imp.rows;
   $('impTitle').textContent = 'Import from ' + imp.source;
-  $('impSummary').textContent = `${r.length} transaction${r.length === 1 ? '' : 's'} found` + (d ? ` · ${d} already imported` : '') + '. Check the categories, then import.';
-  const opts = state.cats.map(c => `<option>${esc(c.name)}</option>`).join('');
+  const opts = state.cats.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')
+    + (imp.newCats || []).map(c => `<option value="${esc(c)}">${esc(c)} (new)</option>`).join('');
   $('impBulkCat').innerHTML = '<option value="">Set category for selected…</option>' + opts;
   $('impList').innerHTML = r.map((x, i) => `<li data-i="${i}"><input type="checkbox" aria-label="Select">
     <span class="m">${esc(x.merchant || x.desc)}</span><b class="amt ${x.type === 'input' ? 'in' : 'out'}">${x.type === 'input' ? '+' : '−'}${fmt(x.amt)}</b>
@@ -751,7 +766,13 @@ function renderImport() {
   syncImport();
 }
 function syncImport() {
-  const r = imp.rows, n = r.filter(x => x.sel).length;
+  const r = imp.rows, sel = r.filter(x => x.sel), n = sel.length, d = r.filter(x => x.dup).length;
+  const existing = new Set(state.cats.map(c => c.name.toLowerCase()));
+  const toCreate = [...new Set(sel.map(x => x.cat).filter(c => c && !existing.has(c.toLowerCase())))];
+  $('impSummary').textContent = `${r.length} transaction${r.length === 1 ? '' : 's'} found`
+    + (d ? ` · ${d} already imported` : '')
+    + (toCreate.length ? ` · ${toCreate.length} new categor${toCreate.length === 1 ? 'y' : 'ies'} will be added` : '')
+    + '. Check the categories, then import.';
   $('impList').querySelectorAll('li').forEach((li, i) => { li.classList.toggle('off', !r[i].sel); li.querySelector('input').checked = r[i].sel; });
   $('impAll').checked = n === r.length; $('impAll').indeterminate = n > 0 && n < r.length;
   $('impGo').textContent = n ? `Import ${n} transaction${n > 1 ? 's' : ''}` : 'Select transactions to import';
@@ -761,13 +782,25 @@ async function doImport() {
   const rows = imp.rows.filter(x => x.sel); if (!rows.length) return;
   $('impGo').disabled = true; loading(true);
   try {
+    // Auto-create any new categories used by selected rows (e.g. from Money Manager) in one batch call.
+    const existing = new Set(state.cats.map(c => c.name.toLowerCase()));
+    const newCats = [];
+    for (const r of rows) {
+      const low = (r.cat || '').toLowerCase();
+      if (low && !existing.has(low)) { existing.add(low); newCats.push(r.cat); }
+    }
+    if (newCats.length) {
+      await api(`${S}${state.sheetId}/values/Categories!A:A:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+        method: 'POST', body: JSON.stringify({ values: newCats.map(c => [c]) })
+      });
+    }
     await api(`${S}${state.sheetId}/values/Transactions!G1?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['Ref']] }) });
     const values = rows.map(r => [crypto.randomUUID(), r.date, r.type, r.cat, r.amt, r.merchant || r.desc, r.ref]);
     await api(`${S}${state.sheetId}/values/Transactions!A:G:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values }) });
     $('importDialog').close();
     await load(false);
     state.month = rows[0].date.slice(0, 7); setView('overview');
-    toast(`Imported ${rows.length} transaction${rows.length > 1 ? 's' : ''}`);
+    toast(`Imported ${rows.length} transaction${rows.length > 1 ? 's' : ''}` + (newCats.length ? ` (+${newCats.length} categories)` : ''));
   } catch (e) { toast(e.message, true); }
   finally { $('impGo').disabled = false; loading(false); }
 }
@@ -922,7 +955,12 @@ function bind() {
 
   // Statement import
   document.querySelectorAll('[data-imp]').forEach(b => b.onclick = () => {
-    $('impFile').accept = b.dataset.imp === 'pdf' ? '.pdf,application/pdf' : '.csv,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain';
+    const kind = b.dataset.imp;
+    $('impFile').accept = kind === 'pdf'
+      ? '.pdf,application/pdf'
+      : kind === 'xlsx'
+        ? '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : '.csv,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain';
     $('impFile').click();
   });
   $('impFile').onchange = e => { const f = e.target.files[0]; if (f) startImport(f); };
@@ -930,12 +968,16 @@ function bind() {
   $('impAll').onchange = e => { imp.rows.forEach(x => x.sel = e.target.checked); syncImport(); };
   $('impList').onchange = e => {
     const li = e.target.closest('li'); if (!li) return; const x = imp.rows[+li.dataset.i];
-    if (e.target.type === 'checkbox') { x.sel = e.target.checked; syncImport(); } else x.cat = e.target.value;
+    if (e.target.type === 'checkbox') { x.sel = e.target.checked; } else { x.cat = e.target.value; }
+    syncImport();
   };
   $('impBulkCat').onchange = e => {
     const v = e.target.value; if (!v) return;
-    imp.rows.forEach(x => { if (x.sel) x.cat = v; });
-    renderImport(); toast('Category applied to selected');
+    $('impList').querySelectorAll('li').forEach((li, i) => {
+      if (imp.rows[i].sel) { imp.rows[i].cat = v; li.querySelector('select').value = v; }
+    });
+    e.target.value = '';
+    syncImport(); toast('Category applied to selected');
   };
   $('impGo').onclick = doImport;
   $('catform').onsubmit = async e => { e.preventDefault(); if (await addCategory($('newcat').value)) $('newcat').value = ''; };

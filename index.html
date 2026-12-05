@@ -103,10 +103,11 @@
     </div>
     <div class="card">
       <h3>Import statement</h3>
-      <p class="muted small">Import UPI transactions from a <b>Google Pay</b> statement (PDF) or a <b>PhonePe</b> statement (CSV). You can review and pick categories before anything is saved. Already-imported transactions are detected automatically.</p>
+      <p class="muted small">Import transactions from a <b>Google Pay</b> statement (PDF), a <b>PhonePe</b> statement (CSV), or a <b>Money Manager</b> export (Excel .xlsx). Review categories before saving; duplicates are detected automatically.</p>
       <div class="btn-row" style="margin-top:12px">
         <button class="btn ghost" data-imp="pdf">Google Pay PDF</button>
         <button class="btn ghost" data-imp="csv">PhonePe CSV</button>
+        <button class="btn ghost" data-imp="xlsx">Money Manager Excel</button>
       </div>
     </div>
     <div class="card hidden" id="adminCard">
@@ -140,7 +141,7 @@
       </div>
     </div>
   </section>
-  <input type="file" id="impFile" accept=".pdf,.csv,application/pdf,text/csv" class="sr" tabindex="-1">
+  <input type="file" id="impFile" accept=".pdf,.csv,.xlsx,application/pdf,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="sr" tabindex="-1">
 </main>
 
 <nav class="tabs hidden" id="tabs">
