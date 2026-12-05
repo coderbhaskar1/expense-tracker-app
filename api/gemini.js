@@ -123,17 +123,6 @@ export default async function handler(req, res) {
       summaryJson
     ].join('\n');
 
-    const payloadBody = JSON.stringify({
-      systemInstruction: { parts: [{ text: systemText }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: 4096,
-        responseMimeType: 'application/json',
-        responseSchema: RESPONSE_SCHEMA
-      }
-    });
-
     const tried = [];
     let lastStatus = 502;
     let lastError = 'Gemini analysis failed';
@@ -142,7 +131,24 @@ export default async function handler(req, res) {
     for (let i = 0; i < models.length; i++) {
       const model = models[i];
       const hasNext = i < models.length - 1;
+      const isGemma = /^gemma-/i.test(model);
       tried.push(model);
+
+      const generationConfig = {
+        temperature: 0.3,
+        maxOutputTokens: 4096,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA
+      };
+      // Gemma 4 supports MINIMAL thinking level to keep responses fast and token usage low.
+      if (isGemma) generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+
+      const payloadBody = JSON.stringify({
+        systemInstruction: { role: 'system', parts: [{ text: systemText }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig
+      });
+
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
       const geminiRes = await fetch(endpoint, {
         method: 'POST',
@@ -168,7 +174,7 @@ export default async function handler(req, res) {
       }
 
       const parts = data?.candidates?.[0]?.content?.parts || [];
-      const text = parts.map(p => p?.text || '').join('').trim();
+      const text = parts.filter(p => !p?.thought).map(p => p?.text || '').join('').trim();
       if (!text) {
         const reason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || 'empty response';
         lastError = `Gemini returned no analysis (${model}: ${reason}).`;
