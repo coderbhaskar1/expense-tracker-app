@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy Policy · Daily Expense Tracker</title>
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<script>document.documentElement.dataset.theme=localStorage.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')</script>
+<style>
+  .doc{max-width:680px;margin:28px auto;padding:0 16px 40px;display:grid;gap:14px}
+  .doc h1{font-size:1.5rem;letter-spacing:-.02em}
+  .doc h2{font-size:1rem;margin-top:8px}
+  .doc p,.doc li{color:var(--mute);line-height:1.6}
+  .doc ul{padding-left:20px;display:grid;gap:6px}
+  .doc a{color:var(--pri);text-decoration:underline}
+</style>
+</head>
+<body>
+<main class="doc">
+  <div class="card">
+    <p><a href="./">← Back to Daily Expense Tracker</a></p>
+    <h1 style="margin-top:10px">Privacy Policy</h1>
+    <p class="small">Last updated: December 2026</p>
+
+    <h2>1. Where your data is stored</h2>
+    <p>Daily Expense Tracker is a lightweight personal finance web app. Your income, expenses, and categories are stored exclusively in a Google Sheet titled <b>Daily Expense Tracker Data</b> inside <b>your own Google Drive</b>. We do not store your financial transactions on any external database or server.</p>
+
+    <h2>2. Google permissions we request</h2>
+    <ul>
+      <li><code>https://www.googleapis.com/auth/drive.file</code> — Used strictly to create, read, and update the single Google Sheet created by this app inside your Google Drive. The app cannot see or modify any other files in your Drive.</li>
+      <li><code>https://www.googleapis.com/auth/userinfo.email</code> — Used to display your signed-in Google account, link your browser to your spreadsheet, and check allowlist access when enabled by the app administrator.</li>
+    </ul>
+
+    <h2>3. Local caching &amp; optional 30-day sign-in</h2>
+    <ul>
+      <li>To make the app (and installed PWA) load quickly, your browser caches your recent transactions and active access token locally in browser storage. Signing out clears this cache.</li>
+      <li>If you choose <b>Stay signed in for 30 days</b>, an encrypted <code>HttpOnly</code> session cookie is stored in your browser so the app can silently refresh your Google access token for up to 30 days without storing your transactions on a server. Signing out clears this cookie immediately.</li>
+    </ul>
+
+    <h2>4. Statement imports</h2>
+    <p>When you import a Google Pay PDF or PhonePe CSV statement, the file is parsed entirely inside your browser. Statement files are never uploaded to our server.</p>
+
+    <h2>5. Data sharing &amp; deletion</h2>
+    <p>We do not sell, share, or transfer your Google user data to any third parties. You own your data: you can delete the <b>Daily Expense Tracker Data</b> spreadsheet from your Google Drive at any time, and revoke the app's access from your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">Google Account permissions</a> page.</p>
+  </div>
+</main>
+</body>
+</html>
