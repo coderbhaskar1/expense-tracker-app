@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Expense Tracker</title>
+<style>
+  :root { --bg:#f4f6fb; --card:#fff; --ink:#1f2937; --mute:#6b7280; --in:#16a34a; --out:#dc2626; --pri:#4f46e5; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; justify-content:space-between; align-items:center; padding:14px 20px; background:var(--pri); color:#fff; }
+  header h1 { font-size:1.15rem; margin:0; }
+  main { max-width:900px; margin:20px auto; padding:0 14px; display:grid; gap:16px; }
+  .card { background:var(--card); border-radius:12px; padding:18px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .card h2 { margin:0 0 12px; font-size:1.05rem; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .row > * { flex:1 1 140px; }
+  input, select, button { font:inherit; padding:9px 10px; border:1px solid #d1d5db; border-radius:8px; }
+  button { background:var(--pri); color:#fff; border:none; cursor:pointer; }
+  button.ghost { background:transparent; color:#fff; border:1px solid #fff; }
+  button.del { background:transparent; color:var(--out); padding:2px 8px; }
+  button:disabled { opacity:.6; }
+  .totals { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; text-align:center; }
+  .totals div { padding:12px; border-radius:10px; background:#f9fafb; }
+  .totals b { display:block; font-size:1.3rem; }
+  .in { color:var(--in); } .out { color:var(--out); }
+  table { width:100%; border-collapse:collapse; font-size:.93rem; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid #eee; }
+  .chips span { display:inline-block; background:#eef2ff; color:var(--pri); border-radius:99px; padding:4px 12px; margin:3px; font-size:.88rem; }
+  #login { text-align:center; padding:60px 20px; }
+  #msg { color:var(--mute); font-size:.85rem; min-height:1.2em; }
+  .hidden { display:none !important; }
+  .seg { display:flex; } .seg label { flex:1; text-align:center; padding:9px; border:1px solid #d1d5db; cursor:pointer; }
+  .seg label:first-child { border-radius:8px 0 0 8px; } .seg label:last-child { border-radius:0 8px 8px 0; }
+  .seg input { display:none; }
+  .seg input:checked + span { font-weight:700; }
+  .seg label:has(input[value=output]:checked) { background:#fee2e2; color:var(--out); }
+  .seg label:has(input[value=input]:checked) { background:#dcfce7; color:var(--in); }
+</style>
+</head>
+<body>
+<header>
+  <h1>💰 Daily Expense Tracker</h1>
+  <div id="userbox" class="hidden"><span id="who"></span> <button class="ghost" id="logout">Sign out</button></div>
+</header>
+
+<div id="login" class="card" style="max-width:480px;margin:40px auto">
+  <h2>Track income &amp; expenses</h2>
+  <p>Your data is stored in a Google Sheet in <b>your own</b> Google Drive. No server stores it.</p>
+  <button id="signin">Sign in with Google</button>
+  <p id="cfgwarn" class="hidden out">Set <code>CLIENT_ID</code> in config.js first (see README).</p>
+</div>
+
+<main id="app" class="hidden">
+  <div class="card totals">
+    <div><span>Income</span><b class="in" id="tin">0</b></div>
+    <div><span>Expenses</span><b class="out" id="tout">0</b></div>
+    <div><span>Balance</span><b id="tbal">0</b></div>
+  </div>
+
+  <div class="card">
+    <h2>Add transaction</h2>
+    <form id="txform" class="row">
+      <div class="seg" style="flex-basis:100%">
+        <label><input type="radio" name="nature" value="output" checked><span>Output (Expense)</span></label>
+        <label><input type="radio" name="nature" value="input"><span>Input (Income)</span></label>
+      </div>
+      <input type="date" id="date" required>
+      <input type="number" id="amount" min="0" step="0.01" placeholder="Amount" required>
+      <select id="category" required></select>
+      <input type="text" id="note" placeholder="Note (optional)">
+      <button type="submit">Add</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Categories</h2>
+    <form id="catform" class="row"><input id="newcat" placeholder="New category (e.g. Food)" required><button>Add category</button></form>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="card">
+    <h2>Transactions <a id="sheetlink" target="_blank" style="font-size:.8rem;float:right">Open Google Sheet ↗</a></h2>
+    <table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Note</th><th>Amount</th><th></th></tr></thead>
+    <tbody id="rows"></tbody></table>
+  </div>
+  <p id="msg"></p>
+</main>
+
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email';
+const TITLE = 'Daily Expense Tracker Data';
+const $ = id => document.getElementById(id);
+let token = null, sheetId = null, tokenClient, categories = [], txs = [];
+
+const msg = t => $('msg').textContent = t || '';
+async function api(url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+  if (r.status === 401) { signOut(); throw new Error('Session expired, sign in again'); }
+  if (!r.ok) throw new Error((await r.text()).slice(0, 200));
+  return r.json();
+}
+const S = 'https://sheets.googleapis.com/v4/spreadsheets/';
+
+window.onload = () => {
+  if (!window.CLIENT_ID || CLIENT_ID.startsWith('YOUR_')) { $('cfgwarn').classList.remove('hidden'); $('signin').disabled = true; return; }
+  const wait = setInterval(() => {
+    if (!window.google?.accounts) return;
+    clearInterval(wait);
+    tokenClient = google.accounts.oauth2.initTokenClient({ client_id: CLIENT_ID, scope: SCOPES, callback: onToken });
+    if (localStorage.getItem('signedIn')) tokenClient.requestAccessToken({ prompt: '' });
+  }, 100);
+};
+$('signin').onclick = () => tokenClient?.requestAccessToken({ prompt: 'select_account' });
+$('logout').onclick = signOut;
+function signOut() {
+  if (token) google.accounts.oauth2.revoke(token);
+  token = null; localStorage.removeItem('signedIn');
+  $('app').classList.add('hidden'); $('userbox').classList.add('hidden'); $('login').classList.remove('hidden');
+}
+
+async function onToken(resp) {
+  if (resp.error) return;
+  token = resp.access_token; localStorage.setItem('signedIn', '1');
+  try {
+    const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + token } }).then(r => r.json());
+    $('who').textContent = u.email || '';
+    $('login').classList.add('hidden'); $('app').classList.remove('hidden'); $('userbox').classList.remove('hidden');
+    msg('Loading…');
+    await ensureSheet(u.email);
+    await load();
+    msg('');
+  } catch (e) { msg('Error: ' + e.message); }
+}
+
+async function ensureSheet(email) {
+  const key = 'sheet:' + email;
+  sheetId = localStorage.getItem(key);
+  if (sheetId) { try { await api(S + sheetId + '?fields=spreadsheetId'); return; } catch { sheetId = null; } }
+  const q = encodeURIComponent(`name='${TITLE}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`);
+  const found = await api('https://www.googleapis.com/drive/v3/files?q=' + q + '&fields=files(id)');
+  if (found.files.length) sheetId = found.files[0].id;
+  else {
+    const created = await api(S, { method: 'POST', body: JSON.stringify({
+      properties: { title: TITLE },
+      sheets: [{ properties: { title: 'Transactions' } }, { properties: { title: 'Categories' } }] }) });
+    sheetId = created.spreadsheetId;
+    await api(`${S}${sheetId}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data: [
+      { range: 'Transactions!A1:F1', values: [['ID', 'Date', 'Type', 'Category', 'Amount', 'Note']] },
+      { range: 'Categories!A1:A4', values: [['Name'], ['Food'], ['Salary'], ['Other']] } ] }) });
+  }
+  localStorage.setItem(key, sheetId);
+}
+
+async function load() {
+  $('sheetlink').href = 'https://docs.google.com/spreadsheets/d/' + sheetId;
+  const d = await api(`${S}${sheetId}/values:batchGet?ranges=Categories!A2:A&ranges=Transactions!A2:F`);
+  categories = (d.valueRanges[0].values || []).map(r => r[0]).filter(Boolean);
+  txs = (d.valueRanges[1].values || []).map((r, i) => ({ row: i + 2, id: r[0], date: r[1], type: r[2], cat: r[3], amt: parseFloat(r[4]) || 0, note: r[5] || '' }));
+  render();
+}
+
+function render() {
+  $('category').innerHTML = categories.map(c => `<option>${esc(c)}</option>`).join('');
+  $('chips').innerHTML = categories.map(c => `<span>${esc(c)}</span>`).join('') || '<em>No categories yet</em>';
+  const inc = txs.filter(t => t.type === 'input').reduce((a, t) => a + t.amt, 0);
+  const out = txs.filter(t => t.type === 'output').reduce((a, t) => a + t.amt, 0);
+  $('tin').textContent = inc.toFixed(2); $('tout').textContent = out.toFixed(2);
+  $('tbal').textContent = (inc - out).toFixed(2); $('tbal').className = inc - out >= 0 ? 'in' : 'out';
+  $('rows').innerHTML = [...txs].sort((a, b) => b.date.localeCompare(a.date)).map(t =>
+    `<tr><td>${esc(t.date)}</td><td class="${t.type === 'input' ? 'in' : 'out'}">${t.type === 'input' ? 'Income' : 'Expense'}</td>
+     <td>${esc(t.cat)}</td><td>${esc(t.note)}</td><td class="${t.type === 'input' ? 'in' : 'out'}">${t.type === 'input' ? '+' : '-'}${t.amt.toFixed(2)}</td>
+     <td><button class="del" data-id="${esc(t.id)}" title="Delete">✕</button></td></tr>`).join('');
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+$('date').valueAsDate = new Date();
+
+$('catform').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('newcat').value.trim();
+  if (!name) return;
+  if (categories.some(c => c.toLowerCase() === name.toLowerCase())) return msg('Category already exists');
+  try {
+    await api(`${S}${sheetId}/values/Categories!A:A:append?valueInputOption=RAW`, { method: 'POST', body: JSON.stringify({ values: [[name]] }) });
+    $('newcat').value = ''; await load(); msg('');
+  } catch (err) { msg('Error: ' + err.message); }
+};
+
+$('txform').onsubmit = async e => {
+  e.preventDefault();
+  if (!categories.length) return msg('Add a category first');
+  const type = document.querySelector('input[name=nature]:checked').value;
+  const row = [crypto.randomUUID(), $('date').value, type, $('category').value, $('amount').value, $('note').value];
+  try {
+    await api(`${S}${sheetId}/values/Transactions!A:F:append?valueInputOption=RAW`, { method: 'POST', body: JSON.stringify({ values: [row] }) });
+    $('amount').value = ''; $('note').value = ''; await load(); msg('');
+  } catch (err) { msg('Error: ' + err.message); }
+};
+
+$('rows').onclick = async e => {
+  const id = e.target.dataset?.id;
+  if (!id || !confirm('Delete this transaction?')) return;
+  try {
+    await load(); // refresh row numbers
+    const t = txs.find(x => x.id === id); if (!t) return;
+    const meta = await api(`${S}${sheetId}?fields=sheets.properties`);
+    const gid = meta.sheets.find(s => s.properties.title === 'Transactions').properties.sheetId;
+    await api(`${S}${sheetId}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: gid, dimension: 'ROWS', startIndex: t.row - 1, endIndex: t.row } } }] }) });
+    await load();
+  } catch (err) { msg('Error: ' + err.message); }
+};
+</script>
+</body>
+</html>
