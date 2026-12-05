@@ -49,7 +49,7 @@ Go to your Vercel project → **Settings → Environment Variables** and configu
 | `ADMIN_EMAIL` | **Required for Admin mode** | Your admin Google email (supports comma-separated emails, e.g. `you@gmail.com` or `a@gmail.com,b@gmail.com`). Only matching accounts see **Manage → Admin · Allowlist**. |
 | `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | **Auto-added by Vercel** | Created automatically when you connect a **Private Blob** store in **Vercel → Storage**. Stores the private `allowlist.json` (including Gemini AI access settings). |
 | `GEMINI_API_KEY` | **Required for Gemini AI Insights** | Your Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey). Kept strictly server-side in `api/gemini.js`. |
-| `GEMINI_MODEL` | Optional | Overrides the default Gemini model (`gemini-flash-latest`) used by `api/gemini.js`. |
+| `GEMINI_MODEL` | Optional | Comma-separated fallback list of Gemini text-out models. Defaults to `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash,gemini-3.6-flash,gemini-4-hydrogen` (automatically falls back to the next model on `429` rate limits). |
 | `GOOGLE_CLIENT_SECRET` | **Required for 30-day PWA login** | Your Google OAuth Web Client secret (from Google Cloud Console → Clients). Enables encrypted 30-day `HttpOnly` session cookies so the installed PWA stays signed in for a month. |
 | `SESSION_SECRET` | Optional | Any long random string used to AES-256-GCM encrypt the 30-day session cookie (if omitted, a key is derived from `GOOGLE_CLIENT_SECRET`). |
 | `ALLOWLIST_DISABLED` | Optional (emergency kill switch) | Set to `1` (or `true`) and redeploy to force-disable the Vercel allowlist and Gemini AI with **0 Blob reads**. Remove it to re-enable. |

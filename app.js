@@ -857,7 +857,7 @@ function renderAiResult(entry) {
     ${listHtml('Watchouts & spikes', a.watchouts, 'warn')}
     ${listHtml('Ways to save', a.suggestions, 'good')}
     <div class="ai-foot">
-      <span>Gemini · ${esc(entry.periodLabel)}</span>
+      <span>${esc(entry.model || 'Gemini')} · ${esc(entry.periodLabel)}</span>
       <button type="button" class="link-btn" data-ai-regen="1">Regenerate</button>
     </div>`;
   box.classList.remove('hidden');

@@ -18,7 +18,21 @@ export const isEnvDisabled = () => ['1', 'true', 'yes'].includes(String(process.
 export const isStorageConfigured = () => Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
 export const isPersistentAuthConfigured = () => Boolean(process.env.GOOGLE_CLIENT_SECRET);
 export const isGeminiConfigured = () => Boolean(String(process.env.GEMINI_API_KEY || '').trim());
-export const getGeminiModel = () => String(process.env.GEMINI_MODEL || 'gemini-flash-latest').trim() || 'gemini-flash-latest';
+export const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-4-hydrogen'
+];
+export function getGeminiModels() {
+  const custom = String(process.env.GEMINI_MODEL || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  return custom.length ? [...new Set(custom)] : [...DEFAULT_GEMINI_MODELS];
+}
+export const getGeminiModel = () => getGeminiModels()[0];
 export const isAdminEmail = email => Boolean(email) && ADMIN_EMAILS.includes(normalizeEmail(email));
 
 export function json(res, status, body) {

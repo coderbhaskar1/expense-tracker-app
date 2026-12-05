@@ -1,11 +1,12 @@
 import {
-  checkGeminiAccess, getGeminiModel, isGeminiConfigured, json,
+  checkGeminiAccess, getGeminiModels, isGeminiConfigured, json,
   readAllowlist, readBody, verifyGoogleToken
 } from './_lib.js';
 
 const VALID_MONTH = /^\d{4}-\d{2}$/;
 const MAX_MONTHS = 12;
 const MAX_SUMMARY_BYTES = 48_000;
+const FALLBACK_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
 
 function getBearer(req) {
   const h = req.headers?.authorization || '';
@@ -98,7 +99,7 @@ export default async function handler(req, res) {
 
     const question = String(body.question || '').trim().slice(0, 300);
     const periodLabel = String(body.periodLabel || (months.length === 1 ? months[0] : `${months[0]} to ${months[months.length - 1]}`)).slice(0, 80);
-    const model = getGeminiModel();
+    const models = getGeminiModels();
     const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
 
     const modeDesc = months.length === 1
@@ -122,48 +123,70 @@ export default async function handler(req, res) {
       summaryJson
     ].join('\n');
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const geminiRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemText }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 2048,
-          responseMimeType: 'application/json',
-          responseSchema: RESPONSE_SCHEMA
-        }
-      })
-    });
-
-    const data = await geminiRes.json().catch(() => ({}));
-    if (!geminiRes.ok) {
-      const msg = data?.error?.message || `Gemini API returned ${geminiRes.status}`;
-      if (geminiRes.status === 429) {
-        return json(res, 429, { error: 'Gemini rate limit reached. Please wait a minute and try again.' });
+    const payloadBody = JSON.stringify({
+      systemInstruction: { parts: [{ text: systemText }] },
+      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      generationConfig: {
+        temperature: 0.3,
+        maxOutputTokens: 4096,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA
       }
-      return json(res, geminiRes.status === 400 ? 400 : 502, { error: `Gemini error (${model}): ${msg}` });
-    }
-
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts.map(p => p?.text || '').join('').trim();
-    if (!text) {
-      const reason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || 'empty response';
-      return json(res, 502, { error: `Gemini returned no analysis (${reason}).` });
-    }
-
-    return json(res, 200, {
-      ok: true,
-      model,
-      periodLabel,
-      monthCount: months.length,
-      analysis: parseAnalysis(text)
     });
+
+    const tried = [];
+    let lastStatus = 502;
+    let lastError = 'Gemini analysis failed';
+    let sawRateLimit = false;
+
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
+      const hasNext = i < models.length - 1;
+      tried.push(model);
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const geminiRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: payloadBody
+      });
+
+      const data = await geminiRes.json().catch(() => ({}));
+      if (!geminiRes.ok) {
+        const msg = data?.error?.message || `Gemini API returned ${geminiRes.status}`;
+        lastStatus = geminiRes.status;
+        lastError = `Gemini error (${model}): ${msg}`;
+        if (geminiRes.status === 429) sawRateLimit = true;
+        // Retry next fallback model on rate-limit, overload, or unavailable model; fail fast on bad key (401/403) or bad request (400).
+        if (hasNext && FALLBACK_STATUSES.has(geminiRes.status)) continue;
+        if (sawRateLimit) {
+          return json(res, 429, { error: `Gemini rate limit reached across ${tried.join(', ')}. Please wait a minute and try again.` });
+        }
+        return json(res, geminiRes.status === 400 ? 400 : 502, { error: lastError });
+      }
+
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts.map(p => p?.text || '').join('').trim();
+      if (!text) {
+        const reason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || 'empty response';
+        lastError = `Gemini returned no analysis (${model}: ${reason}).`;
+        if (hasNext) continue;
+        return json(res, 502, { error: lastError });
+      }
+
+      return json(res, 200, {
+        ok: true,
+        model,
+        triedModels: tried,
+        periodLabel,
+        monthCount: months.length,
+        analysis: parseAnalysis(text)
+      });
+    }
+
+    return json(res, sawRateLimit ? 429 : (lastStatus === 400 ? 400 : 502), { error: lastError });
   } catch (err) {
     return json(res, 500, { error: err?.message || 'Gemini analysis failed' });
   }
