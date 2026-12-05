@@ -22,12 +22,18 @@ const compact = n => Number(n).toLocaleString(undefined, { notation: 'compact', 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const validMonth = m => /^\d{4}-\d{2}$/.test(m || '');
 
+const isPWA = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const TOKEN_KEY = 'et_tok';
+const ALLOW_KEY = 'et_allow_ok';
+
 const state = {
   token: null, exp: 0, sheetId: null, gids: {}, email: localStorage.lastEmail || '',
   cats: [], txs: [], month: ym(new Date()), view: 'overview', pieType: 'output',
-  cmpA: null, cmpB: null, selecting: false, sel: new Set()
+  cmpA: null, cmpB: null, selecting: false, sel: new Set(),
+  isAdmin: false, persisted: false, sessionExp: 0, admin: null,
+  serverCaps: { persistent: false, allowlistConfigured: false, allowlistEnvDisabled: false }
 };
-let tokenClient, deferredInstall;
+let tokenClient, codeClient, deferredInstall, refreshPromise = null;
 
 /* ---------- UI helpers ---------- */
 function toast(t, err) {
@@ -46,10 +52,215 @@ function applyTheme(t) {
   document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#0b0f19' : '#f6f7fb';
 }
 
+/* ---------- Local session & data cache (instant PWA startup) ---------- */
+function saveTokenCache() {
+  const rec = JSON.stringify({
+    token: state.token, exp: state.exp, email: state.email,
+    isAdmin: state.isAdmin, persisted: state.persisted, sessionExp: state.sessionExp
+  });
+  try {
+    if (state.persisted || isPWA()) { localStorage.setItem(TOKEN_KEY, rec); sessionStorage.removeItem(TOKEN_KEY); }
+    else { sessionStorage.setItem(TOKEN_KEY, rec); localStorage.removeItem(TOKEN_KEY); }
+    if (state.persisted) localStorage.setItem('et_persist', '1');
+    else localStorage.removeItem('et_persist');
+  } catch { }
+}
+function readTokenCache() {
+  try {
+    const raw = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+function clearTokenCache() {
+  try {
+    localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem('et_persist'); sessionStorage.removeItem(ALLOW_KEY);
+  } catch { }
+}
+function saveDataCache() {
+  if (!state.email || !state.sheetId) return;
+  try {
+    localStorage.setItem('et_cache:' + state.email, JSON.stringify({
+      sheetId: state.sheetId, gids: state.gids, cats: state.cats, txs: state.txs
+    }));
+  } catch { }
+}
+function loadDataCache(email) {
+  if (!email) return false;
+  try {
+    const raw = localStorage.getItem('et_cache:' + email);
+    if (!raw) return false;
+    const d = JSON.parse(raw);
+    if (!d?.sheetId) return false;
+    state.sheetId = d.sheetId; state.gids = d.gids || {};
+    state.cats = Array.isArray(d.cats) ? d.cats : [];
+    state.txs = Array.isArray(d.txs) ? d.txs : [];
+    $('sheetlink').href = 'https://docs.google.com/spreadsheets/d/' + state.sheetId;
+    return true;
+  } catch { return false; }
+}
+
+/* ---------- Allowlist & Admin API ---------- */
+async function verifyAllowlist(token, { fresh = false } = {}) {
+  if (window.ALLOWLIST_ENABLED === false) {
+    return { allowed: true, isAdmin: false, bypass: true };
+  }
+  if (!fresh && state.email) {
+    try {
+      const c = JSON.parse(sessionStorage.getItem(ALLOW_KEY) || 'null');
+      if (c && c.email === state.email && c.exp > Date.now() && (!c.isAdmin || state.admin)) {
+        return { allowed: true, isAdmin: c.isAdmin, cached: true };
+      }
+    } catch { }
+  }
+  let r;
+  try {
+    r = await fetch('/api/allowlist' + (fresh ? '?fresh=1' : ''), {
+      headers: { Authorization: 'Bearer ' + token },
+      credentials: 'same-origin'
+    });
+  } catch {
+    return { allowed: true, isAdmin: false, unavailable: true };
+  }
+  if (r.status === 404 || r.status === 405) return { allowed: true, isAdmin: false, unavailable: true };
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) throw new Error('Session expired. Please sign in again.');
+  if (!r.ok) throw new Error(d.error || 'Could not check allowlist');
+  if (d.isAdmin) state.admin = d;
+  if (d.allowed && state.email) {
+    try { sessionStorage.setItem(ALLOW_KEY, JSON.stringify({ email: state.email, isAdmin: Boolean(d.isAdmin), exp: Date.now() + 10 * 60 * 1000 })); } catch { }
+  }
+  return d;
+}
+async function adminApi(method, body) {
+  if (!state.token || Date.now() > state.exp) {
+    const ok = await refreshPersistentSession();
+    if (!ok) { sessionExpired(); throw new Error('Session expired. Please sign in again.'); }
+  }
+  const r = await fetch('/api/allowlist', {
+    method,
+    headers: { Authorization: 'Bearer ' + state.token, 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) { sessionExpired(); throw new Error('Session expired. Please sign in again.'); }
+  if (!r.ok) throw new Error(d.error || 'Admin request failed');
+  state.admin = { ...(state.admin || {}), enabled: d.enabled, users: d.users };
+  return d;
+}
+
+function handleAccessDenied(email) {
+  const bad = email || state.email || 'this account';
+  if (state.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(state.token, () => {});
+  clearTokenCache();
+  if (email) try { localStorage.removeItem('et_cache:' + email); } catch { }
+  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
+  showApp(false);
+  $('loginMsg').textContent = `Access restricted for ${bad}. Ask the admin to allowlist your email.`;
+}
+
 /* ---------- Auth ---------- */
+async function probeServer() {
+  try {
+    const r = await fetch('/api/auth', { credentials: 'same-origin' });
+    if (r.ok) state.serverCaps = await r.json();
+  } catch { }
+  if (state.serverCaps.persistent) {
+    $('rememberWrap').classList.remove('hidden');
+    $('rememberMe').checked = isPWA() || localStorage.getItem('et_persist') === '1';
+  }
+}
+async function refreshPersistentSession() {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    try {
+      const r = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ action: 'refresh' })
+      });
+      if (r.status === 403) {
+        const d = await r.json().catch(() => ({}));
+        handleAccessDenied(d.email);
+        return false;
+      }
+      if (!r.ok) {
+        localStorage.removeItem('et_persist');
+        return false;
+      }
+      const d = await r.json();
+      state.token = d.access_token;
+      state.exp = Date.now() + ((d.expires_in || 3600) - 60) * 1000;
+      if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; }
+      state.email = d.email || state.email;
+      localStorage.lastEmail = state.email;
+      state.isAdmin = Boolean(d.isAdmin);
+      state.persisted = true;
+      state.sessionExp = d.sessionExp || 0;
+      if (d.isAdmin && d.allowlist) state.admin = { ...d.allowlist, allowed: true, isAdmin: true };
+      saveTokenCache();
+      try { sessionStorage.setItem(ALLOW_KEY, JSON.stringify({ email: state.email, isAdmin: state.isAdmin, exp: Date.now() + 10 * 60 * 1000 })); } catch { }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
+}
+
+async function restoreSession() {
+  const cached = readTokenCache();
+  if (cached?.token && cached.exp > Date.now() + 60_000 && cached.email) {
+    Object.assign(state, {
+      token: cached.token, exp: cached.exp, email: cached.email,
+      isAdmin: Boolean(cached.isAdmin), persisted: Boolean(cached.persisted), sessionExp: cached.sessionExp || 0
+    });
+    const hadCache = loadDataCache(state.email);
+    showApp(true);
+    if (hadCache) render();
+    loading(true);
+    try {
+      const check = await verifyAllowlist(state.token);
+      if (!check.allowed) { handleAccessDenied(state.email); return; }
+      state.isAdmin = Boolean(check.isAdmin || state.isAdmin);
+      if (!state.sheetId) await ensureSheet();
+      await load();
+    } catch (e) {
+      if (!state.token) return;
+      toast(e.message, true);
+    } finally { loading(false); }
+    return;
+  }
+
+  if (localStorage.getItem('et_persist') === '1') {
+    const hadCache = loadDataCache(state.email);
+    loading(true);
+    const ok = await refreshPersistentSession();
+    if (ok) {
+      showApp(true);
+      if (hadCache) render();
+      try {
+        if (!state.sheetId) await ensureSheet();
+        await load();
+      } catch (e) { toast(e.message, true); }
+      finally { loading(false); }
+      return;
+    }
+    loading(false);
+    if (state.email && !$('loginMsg').textContent) {
+      $('loginMsg').textContent = 'Session expired — tap Continue to sign in again.';
+    }
+  }
+}
+
 function initAuth() {
   if (!window.CLIENT_ID || CLIENT_ID.startsWith('YOUR_')) { $('loginMsg').textContent = 'Set CLIENT_ID in config.js (see README).'; return; }
   if (state.email) { $('signin').textContent = 'Continue as ' + state.email; $('otherAcct').classList.remove('hidden'); }
+  probeServer().then(restoreSession);
   const t = setInterval(() => {
     if (!window.google?.accounts?.oauth2) return;
     clearInterval(t);
@@ -57,28 +268,76 @@ function initAuth() {
       client_id: CLIENT_ID, scope: SCOPES, callback: onToken,
       error_callback: e => toast(e?.type === 'popup_closed' ? 'Sign-in cancelled' : (e?.message || 'Sign-in failed'), true)
     });
+    if (google.accounts.oauth2.initCodeClient) {
+      codeClient = google.accounts.oauth2.initCodeClient({
+        client_id: CLIENT_ID, scope: SCOPES, ux_mode: 'popup', callback: onAuthCode,
+        error_callback: e => toast(e?.type === 'popup_closed' ? 'Sign-in cancelled' : (e?.message || 'Sign-in failed'), true)
+      });
+    }
     $('signin').disabled = false;
   }, 100);
 }
 function signIn(forceChooser) {
+  $('loginMsg').textContent = '';
+  if (state.serverCaps.persistent && $('rememberMe').checked && codeClient) {
+    return codeClient.requestCode();
+  }
   if (!tokenClient) return;
   const opts = forceChooser || !state.email ? { prompt: 'select_account' } : { prompt: '', login_hint: state.email };
   tokenClient.requestAccessToken(opts);
 }
+async function onAuthCode(r) {
+  if (r.error) return toast(r.error_description || r.error, true);
+  if (!r.code) return toast('Sign-in failed', true);
+  loading(true);
+  try {
+    const resp = await fetch('/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ action: 'exchange', code: r.code, remember: $('rememberMe').checked })
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (resp.status === 403 && d.error === 'not_allowed') { handleAccessDenied(d.email); return; }
+    if (!resp.ok) throw new Error(d.error || 'Could not complete sign-in');
+    await finishSignIn(d);
+  } catch (e) { toast(e.message, true); }
+  finally { loading(false); }
+}
 async function onToken(r) {
   if (r.error) return toast(r.error_description || r.error, true);
   if (!google.accounts.oauth2.hasGrantedAllScopes(r, DRIVE_SCOPE)) return toast('Please allow access to files created by this app.', true);
-  state.token = r.access_token; state.exp = Date.now() + ((r.expires_in || 3600) - 60) * 1000;
+  const access_token = r.access_token, expires_in = r.expires_in || 3600;
   loading(true);
   try {
-    const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + state.token } }).then(x => x.json());
-    if (u.email && u.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; }
-    state.email = u.email || state.email; localStorage.lastEmail = state.email;
-    showApp(true);
-    if (!state.sheetId) await ensureSheet();
-    await load();
+    const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + access_token } }).then(x => x.json());
+    const email = (u.email || state.email || '').toLowerCase();
+    if (email && email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; }
+    state.token = access_token; state.exp = Date.now() + (expires_in - 60) * 1000; state.email = email;
+    const check = await verifyAllowlist(access_token, { fresh: true });
+    if (!check.allowed) { handleAccessDenied(email); return; }
+    await finishSignIn({
+      access_token, expires_in, email, isAdmin: Boolean(check.isAdmin),
+      persisted: false, sessionExp: 0, allowlist: check.isAdmin ? check : null
+    });
   } catch (e) { toast(e.message, true); }
   finally { loading(false); }
+}
+async function finishSignIn(d) {
+  if (d.email && d.email !== state.email) { state.sheetId = null; state.txs = []; state.cats = []; }
+  state.token = d.access_token;
+  state.exp = Date.now() + ((d.expires_in || 3600) - 60) * 1000;
+  state.email = d.email || state.email;
+  localStorage.lastEmail = state.email;
+  state.isAdmin = Boolean(d.isAdmin);
+  state.persisted = Boolean(d.persisted);
+  state.sessionExp = d.sessionExp || 0;
+  if (d.isAdmin && d.allowlist) state.admin = { ...d.allowlist, allowed: true, isAdmin: true };
+  saveTokenCache();
+  loadDataCache(state.email);
+  showApp(true);
+  if (!state.sheetId) await ensureSheet();
+  await load();
 }
 function showApp(on) {
   $('login').classList.toggle('hidden', on);
@@ -88,10 +347,18 @@ function showApp(on) {
   if (!on && state.email) { $('signin').textContent = 'Continue as ' + state.email; $('otherAcct').classList.remove('hidden'); }
   $('who').textContent = state.email;
 }
-function sessionExpired() { state.token = null; showApp(false); $('loginMsg').textContent = 'Session expired — tap Continue to keep going.'; }
+function sessionExpired() {
+  state.token = null; state.exp = 0;
+  clearTokenCache();
+  showApp(false);
+  $('loginMsg').textContent = 'Session expired — tap Continue to keep going.';
+}
 function signOut() {
-  if (state.token) google.accounts.oauth2.revoke(state.token, () => {});
-  Object.assign(state, { token: null, sheetId: null, txs: [], cats: [], selecting: false });
+  if (state.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(state.token, () => {});
+  if (state.email) try { localStorage.removeItem('et_cache:' + state.email); } catch { }
+  clearTokenCache();
+  fetch('/api/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ action: 'logout' }) }).catch(() => {});
+  Object.assign(state, { token: null, exp: 0, sheetId: null, txs: [], cats: [], selecting: false, isAdmin: false, admin: null, persisted: false, sessionExp: 0 });
   state.sel.clear();
   localStorage.removeItem('lastEmail'); state.email = '';
   $('signin').textContent = 'Sign in with Google'; $('otherAcct').classList.add('hidden'); $('loginMsg').textContent = '';
@@ -99,10 +366,23 @@ function signOut() {
 }
 
 /* ---------- Sheets API ---------- */
-async function api(url, opts = {}) {
-  if (!state.token || Date.now() > state.exp) { sessionExpired(); throw new Error('Session expired. Please continue to sign in again.'); }
+async function api(url, opts = {}, retried = false) {
+  if (!state.token || Date.now() > state.exp) {
+    if ((state.persisted || localStorage.getItem('et_persist') === '1') && await refreshPersistentSession()) {
+      // refreshed silently
+    } else {
+      sessionExpired();
+      throw new Error('Session expired. Please continue to sign in again.');
+    }
+  }
   const r = await fetch(url, { ...opts, headers: { Authorization: 'Bearer ' + state.token, 'Content-Type': 'application/json' } });
-  if (r.status === 401) { sessionExpired(); throw new Error('Session expired. Please continue to sign in again.'); }
+  if (r.status === 401) {
+    if (!retried && (state.persisted || localStorage.getItem('et_persist') === '1') && await refreshPersistentSession()) {
+      return api(url, opts, true);
+    }
+    sessionExpired();
+    throw new Error('Session expired. Please continue to sign in again.');
+  }
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).error.message; } catch { } throw new Error(m); }
   return r.json();
 }
@@ -135,6 +415,7 @@ async function load(rerender = true) {
     row: i + 2, id: r[0] || 'row' + (i + 2), date: r[1] || '', type: r[2] === 'input' ? 'input' : 'output',
     cat: r[3] || 'Uncategorized', amt: parseFloat(r[4]) || 0, note: r[5] || '', ref: r[6] || ''
   })).filter(t => t.date);
+  saveDataCache();
   if (rerender) render();
 }
 /** Deletes 1-based sheet rows safely in one batchUpdate (descending contiguous ranges avoid row-shift bugs). */
@@ -206,6 +487,7 @@ const stat = (label, val, cls, sub) => `<div class="stat"><span>${label}</span><
 
 /* ---------- Render ---------- */
 function render() {
+  saveDataCache();
   $('monthText').textContent = monthName(state.month);
   $('monthInput').value = state.month;
   const catOpts = state.cats.map(c => `<option>${esc(c.name)}</option>`).join('') + '<option value="__new">+ New category…</option>';
@@ -318,6 +600,50 @@ function renderManage() {
   $('catList').innerHTML = state.cats.map(c => `<li><span class="dot" style="background:${colorFor(c.name)}"></span><span class="n">${esc(c.name)}</span>
     <small>${counts[c.name] || 0} txns</small><button class="del" data-cat="${esc(c.name)}" aria-label="Delete category">✕</button></li>`).join('') || '<li class="empty">No categories yet</li>';
   $('who').textContent = state.email;
+  $('sessionInfo').textContent = state.persisted && state.sessionExp
+    ? `Persistent session active · expires ${new Date(state.sessionExp).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+    : (isPWA() ? 'Cached for 1 hour (set GOOGLE_CLIENT_SECRET in Vercel for 30-day login)' : '');
+  renderAdmin();
+}
+function renderAdmin() {
+  const card = $('adminCard');
+  if (!state.isAdmin) { card.classList.add('hidden'); return; }
+  card.classList.remove('hidden');
+  const adm = state.admin || { enabled: false, users: [state.email], envDisabled: false, storageConfigured: false, adminEmail: state.email };
+  const bypassed = window.ALLOWLIST_ENABLED === false;
+  const status = $('admStatus');
+  if (bypassed) { status.textContent = 'Bypassed (config.js)'; status.className = 'pill off'; }
+  else if (adm.envDisabled) { status.textContent = 'Disabled (env)'; status.className = 'pill off'; }
+  else if (!adm.storageConfigured) { status.textContent = 'Setup needed'; status.className = 'pill off'; }
+  else if (adm.enabled) { status.textContent = 'Active'; status.className = 'pill on'; }
+  else { status.textContent = 'Disabled'; status.className = 'pill off'; }
+
+  const canEdit = !bypassed && !adm.envDisabled && adm.storageConfigured;
+  $('admToggle').checked = Boolean(adm.enabled && canEdit);
+  $('admToggle').disabled = !canEdit;
+  $('admEmail').disabled = !canEdit;
+  $('admAddBtn').disabled = !canEdit;
+
+  const notice = $('admNotice');
+  if (bypassed) {
+    notice.textContent = 'Allowlist checks are bypassed via ALLOWLIST_ENABLED = false in config.js (0 Vercel API calls).';
+    notice.classList.remove('hidden');
+  } else if (adm.envDisabled) {
+    notice.textContent = 'Allowlist is disabled via ALLOWLIST_DISABLED=1 in Vercel Environment Variables (0 Blob reads). Remove it to re-enable.';
+    notice.classList.remove('hidden');
+  } else if (!adm.storageConfigured) {
+    notice.textContent = 'Connect a Private Blob store in Vercel → Storage to manage allowlisted emails here.';
+    notice.classList.remove('hidden');
+  } else {
+    notice.classList.add('hidden');
+  }
+
+  const admins = new Set((adm.adminEmails || [state.email]).map(e => e.toLowerCase()));
+  $('admList').innerHTML = (adm.users || []).map(u => {
+    const isSelf = admins.has(u.toLowerCase());
+    return `<li><span class="dot" style="background:${isSelf ? 'var(--pri)' : 'var(--in)'}"></span><span class="n">${esc(u)}</span>
+      ${isSelf ? '<span class="tag">Admin</span>' : `<button class="del" data-allow="${esc(u)}" aria-label="Remove ${esc(u)}" ${canEdit ? '' : 'disabled'}>✕</button>`}</li>`;
+  }).join('') || '<li class="empty">No allowlisted users</li>';
 }
 function setView(v) {
   state.view = v;
@@ -623,6 +949,47 @@ function bind() {
       const c = state.cats.find(x => x.name === name); if (!c) return;
       await deleteRow('Categories', c.row);
       state.cats = state.cats.filter(x => x.name !== name); render(); toast('Category deleted');
+    } catch (err) { toast(err.message, true); } finally { loading(false); }
+  };
+
+  // Admin allowlist controls
+  $('admRefresh').onclick = async () => {
+    loading(true);
+    try {
+      await verifyAllowlist(state.token, { fresh: true });
+      renderAdmin(); toast('Allowlist refreshed');
+    } catch (err) { toast(err.message, true); } finally { loading(false); }
+  };
+  $('admToggle').onchange = async e => {
+    const enabled = e.target.checked;
+    $('admToggle').disabled = true; loading(true);
+    try {
+      await adminApi('PATCH', { enabled });
+      renderAdmin(); toast(enabled ? 'Allowlist enabled' : 'Allowlist disabled');
+    } catch (err) {
+      e.target.checked = !enabled;
+      toast(err.message, true);
+    } finally { $('admToggle').disabled = false; loading(false); }
+  };
+  $('admForm').onsubmit = async e => {
+    e.preventDefault();
+    const email = $('admEmail').value.trim().toLowerCase();
+    if (!email) return;
+    $('admAddBtn').disabled = true; loading(true);
+    try {
+      await adminApi('POST', { email });
+      $('admEmail').value = '';
+      renderAdmin(); toast(`Allowlisted ${email}`);
+    } catch (err) { toast(err.message, true); }
+    finally { $('admAddBtn').disabled = false; loading(false); }
+  };
+  $('admList').onclick = async e => {
+    const email = e.target.dataset?.allow;
+    if (!email || !confirm(`Remove ${email} from the allowlist?`)) return;
+    loading(true);
+    try {
+      await adminApi('DELETE', { email });
+      renderAdmin(); toast(`Removed ${email}`);
     } catch (err) { toast(err.message, true); } finally { loading(false); }
   };
 

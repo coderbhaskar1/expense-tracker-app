@@ -31,6 +31,7 @@
   <h1>Daily Expense Tracker</h1>
   <p>Track income &amp; spending. Your data lives in a Google Sheet in <b>your own</b> Drive.</p>
   <button id="signin" class="btn big" disabled>Sign in with Google</button>
+  <label class="chk remember hidden" id="rememberWrap"><input type="checkbox" id="rememberMe"> Stay signed in for 30 days</label>
   <button id="otherAcct" class="link hidden">Use another account</button>
   <p id="loginMsg" class="muted small"></p>
 </section>
@@ -107,9 +108,31 @@
         <button class="btn ghost" data-imp="csv">PhonePe CSV</button>
       </div>
     </div>
+    <div class="card hidden" id="adminCard">
+      <h3>
+        <span>Admin · Allowlist <span class="pill" id="admStatus"></span></span>
+        <button type="button" class="link-btn" id="admRefresh" title="Refresh allowlist">Refresh</button>
+      </h3>
+      <div class="adm-row">
+        <div>
+          <b>Enforce Vercel allowlist</b>
+          <p class="muted small">Block non-allowlisted Gmail accounts. Turn off to save quota or rely on Google Cloud Testing mode.</p>
+        </div>
+        <label class="switch" aria-label="Enforce Vercel allowlist"><input type="checkbox" id="admToggle"><span></span></label>
+      </div>
+      <p class="adm-notice hidden" id="admNotice"></p>
+      <form id="admForm" class="inline-form">
+        <input type="email" id="admEmail" placeholder="Add Gmail (e.g. friend@gmail.com)" maxlength="254" required>
+        <button class="btn" id="admAddBtn">Add</button>
+      </form>
+      <ul class="cat-list" id="admList"></ul>
+      <div class="btn-row" style="margin-top:12px">
+        <a class="btn ghost small-btn" href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Google Cloud Audience ↗</a>
+      </div>
+    </div>
     <div class="card">
       <h3>Account</h3>
-      <p class="acct"><span id="who"></span></p>
+      <p class="acct"><span id="who"></span><small id="sessionInfo" class="muted small"></small></p>
       <div class="btn-row">
         <a id="sheetlink" class="btn ghost" target="_blank" rel="noopener">Open Google Sheet ↗</a>
         <button id="logout" class="btn ghost danger">Sign out</button>
