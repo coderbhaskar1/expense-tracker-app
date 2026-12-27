@@ -189,12 +189,26 @@ input[type=number]{-moz-appearance:textfield}
 /* day groups */
 .day-group{border-bottom:1px solid var(--line);padding-bottom:4px;margin-bottom:6px}
 .day-group:last-child{border:0;margin:0;padding:0}
-.day-h{display:flex;justify-content:space-between;align-items:baseline;position:sticky;top:calc(58px + env(safe-area-inset-top));z-index:1;background:var(--card);padding:10px 0 6px;font-size:.78rem;font-weight:700;letter-spacing:.02em}
-.day-h small{font-weight:600;font-variant-numeric:tabular-nums}
-.day-h .dd{display:flex;gap:8px;align-items:baseline}
+.day-h{display:flex;justify-content:space-between;align-items:center;gap:8px;position:sticky;top:calc(58px + env(safe-area-inset-top));z-index:1;background:var(--card);padding:10px 6px 6px;margin:0 -6px;border-radius:10px;font-size:.78rem;font-weight:700;letter-spacing:.02em;cursor:pointer;-webkit-user-select:none;user-select:none}
+.day-h:hover{background:var(--soft)}
+.day-h small{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.day-h .dd{display:flex;gap:8px;align-items:center;min-width:0}
 .day-h .dd span{color:var(--mute);font-weight:500}
+.grp-chev{flex:none;color:var(--mute);transition:transform .18s ease}
+.day-group.collapsed{padding-bottom:0}
+.day-group.collapsed .day-h{position:static;padding-bottom:10px}
+.day-group.collapsed .grp-chev{transform:rotate(-90deg)}
+.day-group.collapsed>.tx-list{display:none}
 .day-group .tx{border:0;padding:8px 0;cursor:pointer;border-radius:12px}
 .day-group .tx:hover{background:var(--soft);margin:0 -8px;padding:8px}
+
+/* collapsible categories card */
+.card h3.collapsible-h{margin-bottom:10px}
+.cat-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;border:0;background:none;padding:2px 0;cursor:pointer;color:inherit;text-transform:inherit;letter-spacing:inherit;font:inherit;text-align:left}
+.cat-toggle-r{display:inline-flex;align-items:center;gap:4px;color:var(--pri);text-transform:none;letter-spacing:0;font-size:.82rem;font-weight:600}
+.cat-toggle-r .grp-chev{color:var(--pri)}
+.cat-toggle[aria-expanded=false] .grp-chev{transform:rotate(-90deg)}
+#catCard.collapsed .inline-form{margin-bottom:0}
 .tx .chev{color:var(--mute);opacity:.5;font-size:1.1rem}
 .dlg-actions{flex-wrap:nowrap}
 .dlg-actions .btn.big{flex:1}

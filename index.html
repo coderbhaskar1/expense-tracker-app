@@ -52,6 +52,7 @@
       <h3>
         <span>Transactions <small id="txCount"></small></span>
         <span class="tx-tools">
+          <button type="button" class="link-btn hidden" id="collapseAllBtn">Collapse all</button>
           <label class="chk sm hidden" id="selAllWrap"><input type="checkbox" id="selAll"> All</label>
           <button type="button" class="link-btn hidden" id="selectBtn">Select</button>
         </span>
@@ -136,10 +137,18 @@
 
   <!-- Manage -->
   <section class="view hidden" data-view="manage">
-    <div class="card">
-      <h3>Categories</h3>
+    <div class="card collapsed" id="catCard">
+      <h3 class="collapsible-h">
+        <button type="button" class="cat-toggle" id="catListToggle" aria-expanded="false" aria-controls="catList">
+          <span>Categories <small id="catCount"></small></span>
+          <span class="cat-toggle-r">
+            <span id="catToggleText">Show</span>
+            <svg class="grp-chev" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </span>
+        </button>
+      </h3>
       <form id="catform" class="inline-form"><input id="newcat" placeholder="New category, e.g. Groceries" maxlength="40" required><button class="btn">Add</button></form>
-      <ul class="cat-list" id="catList"></ul>
+      <ul class="cat-list hidden" id="catList"></ul>
     </div>
     <div class="card">
       <h3>Import statement</h3>

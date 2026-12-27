@@ -38,7 +38,7 @@ const state = {
   token: null, exp: 0, sheetId: null, gids: {}, email: localStorage.lastEmail || '',
   cats: [], txs: [], imports: [], month: ym(new Date()), view: 'overview', pieType: 'output',
   cmpA: null, cmpB: null, selecting: false, sel: new Set(),
-  filterCat: '', groupBy: 'date', sortAsc: false, impSel: new Set(), pieFocus: null,
+  filterCat: '', groupBy: 'date', sortAsc: false, collapsedGroups: new Set(), catsOpen: false, impSel: new Set(), pieFocus: null,
   aiMode: 'single', aiFrom: null, aiTo: null, aiBusy: false, aiCache: new Map(),
   isAdmin: false, geminiAllowed: false, geminiConfigured: false, persisted: false, sessionExp: 0, admin: null,
   serverCaps: { persistent: false, allowlistConfigured: false, allowlistEnvDisabled: false, geminiConfigured: false }
@@ -643,6 +643,7 @@ function renderOverview() {
       <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : ''}${fmt(x.amt)}</span>${state.selecting ? '' : '<span class="chev">›</span>'}</li>`;
   };
 
+  const grpChev = '<svg class="grp-chev" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
   let html = '';
   if (!list.length) {
     html = allMonth.length
@@ -655,11 +656,10 @@ function renderOverview() {
     const td = today(), yd = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); })();
     for (const [date, items] of groups) {
       const d = new Date(date + 'T00:00'), net = totals(items), hasExp = items.some(x => x.type === 'output');
+      const gkey = `${state.month}|date|${date}`, collapsed = state.collapsedGroups.has(gkey);
       const main = date === td ? 'Today' : date === yd ? 'Yesterday' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: date.slice(0, 4) === td.slice(0, 4) ? undefined : 'numeric' });
-      const head = state.selecting
-        ? `<label class="dd"><input type="checkbox" class="day-chk" data-gtype="date" data-gval="${esc(date)}" aria-label="Select ${esc(main)}">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></label>`
-        : `<span class="dd">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>`;
-      html += `<li class="day-group"><div class="day-h">${head}
+      const chk = state.selecting ? `<input type="checkbox" class="day-chk" data-gtype="date" data-gval="${esc(date)}" aria-label="Select ${esc(main)}">` : '';
+      html += `<li class="day-group${collapsed ? ' collapsed' : ''}" data-gkey="${esc(gkey)}"><div class="day-h" data-toggle-group="${esc(gkey)}" role="button" tabindex="0" aria-expanded="${!collapsed}"><span class="dd">${chk}${grpChev}${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>
         <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${hasExp ? `<span class="out">${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, false)).join('')}</ul></li>`;
     }
   } else if (state.groupBy === 'category') {
@@ -669,11 +669,9 @@ function renderOverview() {
     for (const cat of keys) {
       const items = groups.get(cat).sort((a, b) => b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0));
       const net = totals(items), hasExp = items.some(x => x.type === 'output'), col = colorFor(cat);
-      const label = `<span class="dot" style="background:${col}"></span>${esc(cat)}<span>${items.length}</span>`;
-      const head = state.selecting
-        ? `<label class="dd"><input type="checkbox" class="day-chk" data-gtype="cat" data-gval="${esc(cat)}" aria-label="Select ${esc(cat)}">${label}</label>`
-        : `<span class="dd">${label}</span>`;
-      html += `<li class="day-group"><div class="day-h">${head}
+      const gkey = `${state.month}|category|${cat}`, collapsed = state.collapsedGroups.has(gkey);
+      const chk = state.selecting ? `<input type="checkbox" class="day-chk" data-gtype="cat" data-gval="${esc(cat)}" aria-label="Select ${esc(cat)}">` : '';
+      html += `<li class="day-group${collapsed ? ' collapsed' : ''}" data-gkey="${esc(gkey)}"><div class="day-h" data-toggle-group="${esc(gkey)}" role="button" tabindex="0" aria-expanded="${!collapsed}"><span class="dd">${chk}${grpChev}<span class="dot" style="background:${col}"></span>${esc(cat)}<span>${items.length}</span></span>
         <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${hasExp ? `<span class="out">${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, true)).join('')}</ul></li>`;
     }
   } else {
@@ -681,7 +679,29 @@ function renderOverview() {
     html = `<li class="flat-list"><ul class="tx-list">${sorted.map(x => rowHtml(x, true)).join('')}</ul></li>`;
   }
   $('txList').innerHTML = html;
+  syncCollapseAllUI();
   syncBulkUI(list);
+}
+function syncCollapseAllUI() {
+  const groups = [...$('txList').querySelectorAll('.day-group[data-gkey]')];
+  const show = !state.selecting && (state.groupBy === 'date' || state.groupBy === 'category') && groups.length > 0;
+  $('collapseAllBtn').classList.toggle('hidden', !show);
+  if (!show) return;
+  const allCollapsed = groups.every(g => state.collapsedGroups.has(g.dataset.gkey));
+  $('collapseAllBtn').textContent = allCollapsed ? 'Expand all' : 'Collapse all';
+}
+function toggleGroup(gkey) {
+  if (!gkey) return;
+  const collapse = !state.collapsedGroups.has(gkey);
+  if (collapse) state.collapsedGroups.add(gkey);
+  else state.collapsedGroups.delete(gkey);
+  const li = [...$('txList').querySelectorAll('.day-group[data-gkey]')].find(el => el.dataset.gkey === gkey);
+  if (li) {
+    li.classList.toggle('collapsed', collapse);
+    const hdr = li.querySelector('.day-h');
+    if (hdr) hdr.setAttribute('aria-expanded', String(!collapse));
+  }
+  syncCollapseAllUI();
 }
 function syncBulkUI(list = visibleTx()) {
   const on = state.selecting && state.view === 'overview' && list.length > 0;
@@ -1093,10 +1113,19 @@ function renderCompare() {
   $('cmpExp').innerHTML = compareRows(state.cmpA, state.cmpB, 'output');
   $('cmpInc').innerHTML = compareRows(state.cmpA, state.cmpB, 'input');
 }
+function syncCatCollapseUI() {
+  const open = Boolean(state.catsOpen);
+  $('catList').classList.toggle('hidden', !open);
+  $('catCard').classList.toggle('collapsed', !open);
+  $('catListToggle').setAttribute('aria-expanded', String(open));
+  $('catToggleText').textContent = open ? 'Hide' : 'Show';
+}
 function renderManage() {
   const counts = {}; state.txs.forEach(t => counts[t.cat] = (counts[t.cat] || 0) + 1);
+  $('catCount').textContent = state.cats.length ? `${state.cats.length}` : '';
   $('catList').innerHTML = state.cats.map(c => `<li><span class="dot" style="background:${colorFor(c.name)}"></span><span class="n">${esc(c.name)}</span>
     <small>${counts[c.name] || 0} txns</small><button class="del" data-cat="${esc(c.name)}" aria-label="Delete category">✕</button></li>`).join('') || '<li class="empty">No categories yet</li>';
+  syncCatCollapseUI();
   $('who').textContent = state.email;
   $('sessionInfo').textContent = state.persisted && state.sessionExp
     ? `Persistent session active · expires ${new Date(state.sessionExp).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
@@ -1583,6 +1612,9 @@ function bind() {
 
   const openRow = e => {
     if (suppressClick) { suppressClick = false; return; }
+    if (e.target.closest('.day-chk')) return;
+    const grpH = e.target.closest('[data-toggle-group]');
+    if (grpH) { toggleGroup(grpH.dataset.toggleGroup); return; }
     const li = e.target.closest('.tx'); if (!li) return;
     if (state.selecting) {
       if (e.target.matches('input')) return;
@@ -1595,6 +1627,21 @@ function bind() {
     if (t) openTx(t);
   };
   $('txList').onclick = openRow;
+  $('collapseAllBtn').onclick = () => {
+    const groups = [...$('txList').querySelectorAll('.day-group[data-gkey]')];
+    if (!groups.length) return;
+    const allCollapsed = groups.every(g => state.collapsedGroups.has(g.dataset.gkey));
+    for (const g of groups) {
+      const k = g.dataset.gkey;
+      if (allCollapsed) state.collapsedGroups.delete(k);
+      else state.collapsedGroups.add(k);
+      g.classList.toggle('collapsed', !allCollapsed);
+      const hdr = g.querySelector('.day-h');
+      if (hdr) hdr.setAttribute('aria-expanded', String(allCollapsed));
+    }
+    syncCollapseAllUI();
+  };
+  $('catListToggle').onclick = () => { state.catsOpen = !state.catsOpen; syncCatCollapseUI(); };
   $('txList').onchange = e => {
     if (!state.selecting) return;
     if (e.target.classList.contains('tx-chk')) {
