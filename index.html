@@ -266,7 +266,17 @@
       <label><input type="radio" name="nature" value="output" checked><span>Expense</span></label>
       <label><input type="radio" name="nature" value="input"><span>Income</span></label>
     </div>
-    <input type="number" id="amount" class="amount-input" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" required>
+    <div class="amt-wrap" id="amtWrap">
+      <span class="amt-sign hidden" id="amtSign" aria-hidden="true">−</span>
+      <input type="number" id="amount" class="amount-input" step="0.01" inputmode="decimal" placeholder="0.00" required>
+    </div>
+    <div class="neg-exp-box" id="negExpBox">
+      <button type="button" id="negExpBtn" class="neg-toggle" aria-pressed="false">
+        <span class="neg-ico" aria-hidden="true">−</span>
+        <span>Negative expense (settlement / round-off)</span>
+      </button>
+      <small class="muted neg-hint hidden" id="negExpHint">Reduces expenses — not counted as income</small>
+    </div>
     <div class="row2">
       <label class="field">Category<select id="category" required></select></label>
       <label class="field">Date<input type="date" id="date" required></label>

@@ -17,8 +17,16 @@ const p2 = n => String(n).padStart(2, '0');
 const ym = d => d.getFullYear() + '-' + p2(d.getMonth() + 1);
 const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); return ym(new Date(y, mo - 1 + n, 1)); };
 const monthName = (m, short) => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleString(undefined, { month: short ? 'short' : 'long', year: 'numeric' }); };
-const fmt = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
-const compact = n => Number(n).toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+const fmt = n => {
+  const num = Number(n) || 0;
+  const abs = Math.abs(num) < 1e-9 ? 0 : Math.abs(num);
+  return (num < -1e-9 ? '−' : '') + abs.toLocaleString(undefined, { maximumFractionDigits: 2 });
+};
+const compact = n => {
+  const num = Number(n) || 0;
+  const abs = Math.abs(num) < 1e-9 ? 0 : Math.abs(num);
+  return (num < -1e-9 ? '−' : '') + abs.toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const validMonth = m => /^\d{4}-\d{2}$/.test(m || '');
 
@@ -516,7 +524,10 @@ function byCat(list, type) { const m = new Map(); for (const t of list) if (t.ty
 /** Change badge from old → cur. lowerIsBetter: true for expenses (spending less = green). */
 function badge(old, cur, lowerIsBetter) {
   if (!old && !cur) return '';
-  if (!old) return `<span class="chg ${lowerIsBetter ? 'bad' : 'good'}">new</span>`;
+  if (!old) {
+    const good = cur > 0 ? !lowerIsBetter : lowerIsBetter;
+    return `<span class="chg ${good ? 'good' : 'bad'}">new</span>`;
+  }
   const p = (cur - old) / Math.abs(old) * 100;
   if (Math.abs(p) < 0.05) return '<span class="chg">0%</span>';
   const up = p > 0, good = lowerIsBetter ? !up : up;
@@ -525,36 +536,39 @@ function badge(old, cur, lowerIsBetter) {
 
 /* ---------- Charts (dependency-free) ---------- */
 function donut(entries) {
+  if (!entries.length) return '<p class="empty">Nothing recorded this month</p>';
   const total = entries.reduce((a, [, v]) => a + v, 0);
-  if (!total) return '<p class="empty">Nothing recorded this month</p>';
-  const R = 46, C = 2 * Math.PI * R, gap = entries.length > 1 ? 1.2 : 0; let off = 0;
-  const segs = entries.map(([k, v]) => {
-    const len = v / total * C, s = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${colorFor(k)}" stroke-width="16" stroke-dasharray="${Math.max(len - gap, .5)} ${C}" stroke-dashoffset="${-off}"><title>${esc(k)}: ${fmt(v)}</title></circle>`;
+  const pos = entries.filter(([, v]) => v > 0);
+  const posTotal = pos.reduce((a, [, v]) => a + v, 0);
+  const R = 46, C = 2 * Math.PI * R, gap = pos.length > 1 ? 1.2 : 0; let off = 0;
+  const segs = posTotal > 0 ? pos.map(([k, v]) => {
+    const len = v / posTotal * C, s = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${colorFor(k)}" stroke-width="16" stroke-dasharray="${Math.max(len - gap, .5)} ${C}" stroke-dashoffset="${-off}"><title>${esc(k)}: ${fmt(v)}</title></circle>`;
     off += len; return s;
-  }).join('');
+  }).join('') : `<circle r="${R}" cx="60" cy="60" fill="none" stroke="var(--line)" stroke-width="16"/>`;
   return `<div class="donut"><svg viewBox="0 0 120 120" role="img"><g transform="rotate(-90 60 60)">${segs}</g>
     <text x="60" y="55" class="d-lbl">Total</text><text x="60" y="71" class="d-val">${compact(total)}</text></svg>
-    <ul class="legend">${entries.map(([k, v]) => `<li><span class="dot" style="background:${colorFor(k)}"></span><span>${esc(k)}</span><b>${fmt(v)}</b><small>${(v / total * 100).toFixed(1)}%</small></li>`).join('')}</ul></div>`;
+    <ul class="legend">${entries.map(([k, v]) => `<li><span class="dot" style="background:${colorFor(k)}"></span><span>${esc(k)}</span><b>${fmt(v)}</b><small>${total > 0 ? (v / total * 100).toFixed(1) + '%' : '—'}</small></li>`).join('')}</ul></div>`;
 }
 /** cols: [{label, key?, active?, cls?, vals:[{v, cls, title}]}] */
 function bars(cols) {
   const max = Math.max(0, ...cols.flatMap(c => c.vals.map(x => x.v)));
   return `<div class="bars">${max ? `<span class="ymax">${compact(max)}</span>` : ''}${cols.map(c =>
     `<div class="bcol ${c.active ? 'active' : ''} ${c.cls || ''}" ${c.key ? `data-month="${c.key}"` : ''}><div class="bstack">${c.vals.map(x =>
-      `<i class="${x.cls || ''}" style="height:${max ? x.v / max * 100 : 0}%" title="${esc(x.title)}"></i>`).join('')}</div><span>${c.label}</span></div>`).join('')}</div>`;
+      `<i class="${x.cls || ''}" style="height:${max && x.v > 0 ? x.v / max * 100 : 0}%" title="${esc(x.title)}"></i>`).join('')}</div><span>${c.label}</span></div>`).join('')}</div>`;
 }
 /** Per-category comparison of month mA (base) vs mB. */
 function compareRows(mA, mB, type) {
   const a = byCat(monthTx(mA), type), b = byCat(monthTx(mB), type);
-  const keys = [...new Set([...a.keys(), ...b.keys()])].sort((x, y) => Math.max(b.get(y) || 0, a.get(y) || 0) - Math.max(b.get(x) || 0, a.get(x) || 0));
+  const keys = [...new Set([...a.keys(), ...b.keys()])].sort((x, y) => Math.max(Math.abs(b.get(y) || 0), Math.abs(a.get(y) || 0)) - Math.max(Math.abs(b.get(x) || 0), Math.abs(a.get(x) || 0)));
   if (!keys.length) return '<p class="empty">No data for these months</p>';
-  const max = Math.max(...keys.flatMap(k => [a.get(k) || 0, b.get(k) || 0]));
+  const max = Math.max(0, ...keys.flatMap(k => [a.get(k) || 0, b.get(k) || 0]));
+  const barPct = v => max > 0 && v > 0 ? v / max * 100 : 0;
   return `<div class="cmp-legend"><span><i class="sw a"></i>${monthName(mA, 1)}</span><span><i class="sw b"></i>${monthName(mB, 1)}</span></div>` +
     keys.map(k => {
       const va = a.get(k) || 0, vb = b.get(k) || 0, d = vb - va;
       return `<div class="crow"><div class="crow-h"><span class="dot" style="background:${colorFor(k)}"></span><b>${esc(k)}</b>
         <small>${fmt(va)} → ${fmt(vb)}${d ? ` (${d > 0 ? '+' : '−'}${fmt(Math.abs(d))})` : ''}</small>${badge(va, vb, type === 'output')}</div>
-        <div class="cbar a" style="width:${va / max * 100}%"></div><div class="cbar b" style="width:${vb / max * 100}%"></div></div>`;
+        <div class="cbar a" style="width:${barPct(va)}%"></div><div class="cbar b" style="width:${barPct(vb)}%"></div></div>`;
     }).join('');
 }
 const stat = (label, val, cls, sub) => `<div class="stat"><span>${label}</span><b class="${cls}">${fmt(val)}</b><small>${sub || '&nbsp;'}</small></div>`;
@@ -609,7 +623,11 @@ function renderOverview() {
   if (!allMonth.length) $('txCount').textContent = '';
   else if (state.filterCat) {
     const ft = totals(list);
-    $('txCount').textContent = `${list.length} of ${allMonth.length}` + (ft.exp ? ` · −${fmt(ft.exp)}` : '') + (ft.inc ? ` · +${fmt(ft.inc)}` : '');
+    const hasExp = list.some(x => x.type === 'output');
+    const hasInc = list.some(x => x.type === 'input');
+    $('txCount').innerHTML = `${list.length} of ${allMonth.length}`
+      + (hasExp ? ` · <span class="out">${fmt(ft.exp)}</span>` : '')
+      + (hasInc ? ` · <span class="in">+${fmt(ft.inc)}</span>` : '');
   } else $('txCount').textContent = `${allMonth.length} items`;
 
   $('selectBtn').classList.toggle('hidden', !list.length);
@@ -618,10 +636,11 @@ function renderOverview() {
 
   const rowHtml = (x, showDateInSub) => {
     const c = colorFor(x.cat), inc = x.type === 'input', picked = state.selecting && state.sel.has(x.id);
-    const subParts = [showDateInSub ? shortDate(x.date) : '', x.note || (showDateInSub ? '' : (inc ? 'Income' : 'Expense'))].filter(Boolean);
+    const fallbackLabel = inc ? 'Income' : (x.amt < 0 ? 'Expense adjustment' : 'Expense');
+    const subParts = [showDateInSub ? shortDate(x.date) : '', x.note || (showDateInSub ? '' : fallbackLabel)].filter(Boolean);
     return `<li class="tx${picked ? ' selected' : ''}" data-id="${esc(x.id)}" role="button" tabindex="0" aria-label="${state.selecting ? 'Toggle selection' : 'Edit'}">${state.selecting ? `<input type="checkbox" class="tx-chk" aria-label="Select" ${picked ? 'checked' : ''}>` : ''}<span class="badge" style="background:${c}22;color:${c}">${esc(x.cat.charAt(0).toUpperCase())}</span>
-      <div class="tx-main"><b>${esc(x.cat)}</b><small>${esc(subParts.join(' · ') || (inc ? 'Income' : 'Expense'))}</small></div>
-      <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : '−'}${fmt(x.amt)}</span>${state.selecting ? '' : '<span class="chev">›</span>'}</li>`;
+      <div class="tx-main"><b>${esc(x.cat)}</b><small>${esc(subParts.join(' · ') || fallbackLabel)}</small></div>
+      <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : ''}${fmt(x.amt)}</span>${state.selecting ? '' : '<span class="chev">›</span>'}</li>`;
   };
 
   let html = '';
@@ -635,13 +654,13 @@ function renderOverview() {
     for (const x of sorted) { if (!groups.has(x.date)) groups.set(x.date, []); groups.get(x.date).push(x); }
     const td = today(), yd = (() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); })();
     for (const [date, items] of groups) {
-      const d = new Date(date + 'T00:00'), net = totals(items);
+      const d = new Date(date + 'T00:00'), net = totals(items), hasExp = items.some(x => x.type === 'output');
       const main = date === td ? 'Today' : date === yd ? 'Yesterday' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: date.slice(0, 4) === td.slice(0, 4) ? undefined : 'numeric' });
       const head = state.selecting
         ? `<label class="dd"><input type="checkbox" class="day-chk" data-gtype="date" data-gval="${esc(date)}" aria-label="Select ${esc(main)}">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></label>`
         : `<span class="dd">${main}<span>${d.toLocaleDateString(undefined, { weekday: 'long' })}</span></span>`;
       html += `<li class="day-group"><div class="day-h">${head}
-        <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${net.exp ? `<span class="out">−${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, false)).join('')}</ul></li>`;
+        <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${hasExp ? `<span class="out">${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, false)).join('')}</ul></li>`;
     }
   } else if (state.groupBy === 'category') {
     const groups = new Map();
@@ -649,13 +668,13 @@ function renderOverview() {
     const keys = [...groups.keys()].sort((a, b) => state.sortAsc ? b.localeCompare(a) : a.localeCompare(b));
     for (const cat of keys) {
       const items = groups.get(cat).sort((a, b) => b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0));
-      const net = totals(items), col = colorFor(cat);
+      const net = totals(items), hasExp = items.some(x => x.type === 'output'), col = colorFor(cat);
       const label = `<span class="dot" style="background:${col}"></span>${esc(cat)}<span>${items.length}</span>`;
       const head = state.selecting
         ? `<label class="dd"><input type="checkbox" class="day-chk" data-gtype="cat" data-gval="${esc(cat)}" aria-label="Select ${esc(cat)}">${label}</label>`
         : `<span class="dd">${label}</span>`;
       html += `<li class="day-group"><div class="day-h">${head}
-        <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${net.exp ? `<span class="out">−${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, true)).join('')}</ul></li>`;
+        <small>${net.inc ? `<span class="in">+${fmt(net.inc)}</span> ` : ''}${hasExp ? `<span class="out">${fmt(net.exp)}</span>` : ''}</small></div><ul class="tx-list">${items.map(x => rowHtml(x, true)).join('')}</ul></li>`;
     }
   } else {
     const sorted = [...list].sort((a, b) => (state.groupBy === 'max' ? b.amt - a.amt : a.amt - b.amt) || b.date.localeCompare(a.date));
@@ -794,7 +813,7 @@ function buildAiSummary(months) {
     .slice(0, 15)
     .map(m => ({ name: m.name, category: m.category, total: round2(m.total), count: m.count }));
   const largestExpenses = txs
-    .filter(t => t.type === 'output')
+    .filter(t => t.type === 'output' && t.amt > 0)
     .sort((a, b) => b.amt - a.amt)
     .slice(0, months.length > 1 ? 18 : 12)
     .map(t => ({ date: t.date, category: t.cat, amount: round2(t.amt), note: (t.note || '').slice(0, 60) }));
@@ -1002,25 +1021,30 @@ function renderPieModal() {
   }
   const items = [...map.values()].sort((a, b) => b.val - a.val);
   const total = items.reduce((a, x) => a + x.val, 0);
-  if (!total) {
+  if (!items.length) {
     $('pieDlgBody').innerHTML = `<p class="empty">No ${label.toLowerCase()} recorded in ${esc(monthName(m))}.</p>`;
     return;
   }
   if (state.pieFocus && !map.has(state.pieFocus)) state.pieFocus = null;
   const focused = state.pieFocus ? map.get(state.pieFocus) : null;
-  const R = 44, C = 2 * Math.PI * R, gap = items.length > 1 ? 1.1 : 0; let off = 0;
-  const segs = items.map(x => {
-    const len = x.val / total * C, pct = (x.val / total * 100).toFixed(1);
+  const posItems = items.filter(x => x.val > 0);
+  const posTotal = posItems.reduce((a, x) => a + x.val, 0);
+  const R = 44, C = 2 * Math.PI * R, gap = posItems.length > 1 ? 1.1 : 0; let off = 0;
+  const segs = posTotal > 0 ? posItems.map(x => {
+    const len = x.val / posTotal * C, pct = total > 0 ? (x.val / total * 100).toFixed(1) : '0.0';
     const cls = state.pieFocus ? (state.pieFocus === x.cat ? 'hi' : 'dim') : '';
     const s = `<circle class="${cls}" data-pcat="${esc(x.cat)}" r="${R}" cx="60" cy="60" fill="none" stroke="${colorFor(x.cat)}" stroke-width="16" stroke-dasharray="${Math.max(len - gap, .5)} ${C}" stroke-dashoffset="${-off}"><title>${esc(x.cat)}: ${fmt(x.val)} (${pct}%)</title></circle>`;
     off += len; return s;
-  }).join('');
+  }).join('') : `<circle r="${R}" cx="60" cy="60" fill="none" stroke="var(--line)" stroke-width="16"/>`;
 
-  const top = items[0], topPct = (top.val / total * 100).toFixed(1);
-  const top3Pct = items.length >= 3 ? (items.slice(0, 3).reduce((a, x) => a + x.val, 0) / total * 100).toFixed(1) : null;
+  const top = items[0];
+  const topPct = total > 0 ? (top.val / total * 100).toFixed(1) : null;
+  const top3Pct = total > 0 && items.length >= 3 ? (items.slice(0, 3).reduce((a, x) => a + x.val, 0) / total * 100).toFixed(1) : null;
   const centerTop = focused ? (focused.cat.length > 14 ? focused.cat.slice(0, 13) + '…' : focused.cat) : `Total ${label}`;
   const centerVal = fmt(focused ? focused.val : total);
-  const centerPct = focused ? `${(focused.val / total * 100).toFixed(1)}% of total` : `${list.length} transaction${list.length === 1 ? '' : 's'}`;
+  const centerPct = focused
+    ? (total > 0 ? `${(focused.val / total * 100).toFixed(1)}% of total` : `${focused.count} transaction${focused.count === 1 ? '' : 's'}`)
+    : `${list.length} transaction${list.length === 1 ? '' : 's'}`;
 
   $('pieDlgBody').innerHTML = `
     <div class="donut-lg">
@@ -1032,18 +1056,19 @@ function renderPieModal() {
       <p class="muted small center">${focused ? 'Tap the highlighted slice again to show total' : 'Tap any slice or category to inspect'}</p>
     </div>
     <div class="top-callout">
-      <div><span class="dot" style="background:${colorFor(top.cat)};margin-right:6px"></span>Largest ${label.toLowerCase()}: <b>${esc(top.cat)}</b> — <b>${fmt(top.val)}</b> (${topPct}%)</div>
-      ${top3Pct ? `<small>Top 3 categories (${items.slice(0, 3).map(x => esc(x.cat)).join(', ')}) contribute <b>${top3Pct}%</b> of total ${label.toLowerCase()}.</small>` : `<small>${items.length} categor${items.length === 1 ? 'y' : 'ies'} across ${list.length} transaction${list.length === 1 ? '' : 's'}.</small>`}
+      <div><span class="dot" style="background:${colorFor(top.cat)};margin-right:6px"></span>Largest ${label.toLowerCase()}: <b>${esc(top.cat)}</b> — <b>${fmt(top.val)}</b>${topPct !== null ? ` (${topPct}%)` : ''}</div>
+      ${top3Pct !== null ? `<small>Top 3 categories (${items.slice(0, 3).map(x => esc(x.cat)).join(', ')}) contribute <b>${top3Pct}%</b> of total ${label.toLowerCase()}.</small>` : `<small>${items.length} categor${items.length === 1 ? 'y' : 'ies'} across ${list.length} transaction${list.length === 1 ? '' : 's'}.</small>`}
     </div>
     <div class="contrib-sec">
       <h4>Contribution to total ${label.toLowerCase()}</h4>
-      <div class="contrib-stack">${items.map(x => {
-        const pct = (x.val / total * 100).toFixed(2);
+      ${posTotal > 0 ? `<div class="contrib-stack">${posItems.map(x => {
+        const w = (x.val / posTotal * 100).toFixed(2);
         const cls = state.pieFocus && state.pieFocus !== x.cat ? 'dim' : '';
-        return `<span class="${cls}" data-pcat="${esc(x.cat)}" style="width:${pct}%;background:${colorFor(x.cat)}" title="${esc(x.cat)}: ${(x.val / total * 100).toFixed(1)}%"></span>`;
-      }).join('')}</div>
+        return `<span class="${cls}" data-pcat="${esc(x.cat)}" style="width:${w}%;background:${colorFor(x.cat)}" title="${esc(x.cat)}: ${total > 0 ? (x.val / total * 100).toFixed(1) + '%' : fmt(x.val)}"></span>`;
+      }).join('')}</div>` : ''}
       <ul class="contrib-list">${items.map((x, idx) => {
-        const pct = (x.val / total * 100);
+        const pct = total > 0 ? (x.val / total * 100) : null;
+        const barW = posTotal > 0 && x.val > 0 ? Math.min(100, (x.val / posTotal * 100)) : 0;
         const hi = state.pieFocus === x.cat ? 'hi' : '';
         return `<li class="${hi}" data-pcat="${esc(x.cat)}">
           <div class="contrib-h">
@@ -1051,9 +1076,9 @@ function renderPieModal() {
             <b>${idx + 1}. ${esc(x.cat)}</b>
             <span class="cnt">${x.count} tx</span>
             <span class="val">${fmt(x.val)}</span>
-            <span class="pct">${pct.toFixed(1)}%</span>
+            <span class="pct">${pct !== null ? pct.toFixed(1) + '%' : '—'}</span>
           </div>
-          <div class="contrib-bar"><i style="width:${pct.toFixed(2)}%;background:${colorFor(x.cat)}"></i></div>
+          <div class="contrib-bar"><i style="width:${barW.toFixed(2)}%;background:${colorFor(x.cat)}"></i></div>
         </li>`;
       }).join('')}</ul>
     </div>`;
@@ -1218,7 +1243,17 @@ async function addCategory(name, quiet) {
     state.cats.push({ name, row: null }); render(); if (!quiet) toast('Category added'); return true;
   } catch (e) { toast(e.message, true); return false; } finally { loading(false); }
 }
-let editing = null;
+let editing = null, negExp = false;
+function setNegExp(on) {
+  const isExp = document.querySelector('input[name=nature]:checked')?.value === 'output';
+  negExp = Boolean(on && isExp);
+  $('negExpBox').classList.toggle('hidden', !isExp);
+  $('negExpBtn').setAttribute('aria-pressed', String(negExp));
+  $('negExpBtn').classList.toggle('active', negExp);
+  $('negExpHint').classList.toggle('hidden', !negExp);
+  $('amtWrap').classList.toggle('neg', negExp);
+  $('amtSign').classList.toggle('hidden', !negExp);
+}
 /** Opens the transaction sheet. Pass a transaction to edit it, or nothing to add a new one. */
 function openTx(tx) {
   if (!state.cats.length) { toast('Add a category first'); return setView('manage'); }
@@ -1229,9 +1264,11 @@ function openTx(tx) {
   if (tx) {
     if (![...$('category').options].some(o => o.value === tx.cat)) $('category').insertAdjacentHTML('afterbegin', `<option>${esc(tx.cat)}</option>`);
     document.querySelector(`input[name=nature][value=${tx.type}]`).checked = true;
-    $('amount').value = tx.amt; $('category').value = tx.cat; $('date').value = tx.date; $('note').value = tx.note;
+    $('amount').value = Math.abs(tx.amt); $('category').value = tx.cat; $('date').value = tx.date; $('note').value = tx.note;
+    setNegExp(tx.type === 'output' && tx.amt < 0);
   } else {
     $('date').value = state.month === today().slice(0, 7) ? today() : state.month + '-01';
+    setNegExp(false);
   }
   $('txDialog').showModal();
   if (!tx) setTimeout(() => $('amount').focus(), 50);
@@ -1305,7 +1342,7 @@ function renderImport() {
     + (imp.newCats || []).map(c => `<option value="${esc(c)}">${esc(c)} (new)</option>`).join('');
   $('impBulkCat').innerHTML = '<option value="">Set category for selected…</option>' + opts;
   $('impList').innerHTML = r.map((x, i) => `<li data-i="${i}"><input type="checkbox" aria-label="Select">
-    <span class="m">${esc(x.merchant || x.desc)}</span><b class="amt ${x.type === 'input' ? 'in' : 'out'}">${x.type === 'input' ? '+' : '−'}${fmt(x.amt)}</b>
+    <span class="m">${esc(x.merchant || x.desc)}</span><b class="amt ${x.type === 'input' ? 'in' : 'out'}">${x.type === 'input' ? '+' : ''}${fmt(x.amt)}</b>
     <span class="meta">${new Date(x.date + 'T00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}${x.dup ? '<span class="tag">Already imported</span>' : ''}${x.self ? '<span class="tag warn">Self transfer?</span>' : ''}</span>
     <select aria-label="Category">${opts}</select></li>`).join('');
   $('impList').querySelectorAll('li').forEach((li, i) => { li.querySelector('select').value = r[i].cat; });
@@ -1435,6 +1472,34 @@ function bind() {
   $('fab').onclick = openAdd;
   $('closeDlg').onclick = () => $('txDialog').close();
   $('txDialog').onclick = e => { if (e.target === $('txDialog')) $('txDialog').close(); };
+  $('txform').querySelectorAll('input[name=nature]').forEach(r => { r.onchange = () => setNegExp(false); });
+  $('negExpBtn').onclick = () => { setNegExp(!negExp); $('amount').focus(); };
+  $('amount').onkeydown = e => {
+    const isExp = document.querySelector('input[name=nature]:checked')?.value === 'output';
+    if (e.key === '-') { e.preventDefault(); if (isExp) setNegExp(!negExp); }
+    else if (e.key === '+') { e.preventDefault(); if (negExp) setNegExp(false); }
+    else if (e.key === 'Backspace' && !$('amount').value && negExp) setNegExp(false);
+  };
+  $('amount').oninput = e => {
+    const raw = e.target.value;
+    if (raw.startsWith('-')) {
+      const isExp = document.querySelector('input[name=nature]:checked')?.value === 'output';
+      if (isExp) setNegExp(true);
+      e.target.value = raw.replace(/^-+/, '');
+    }
+  };
+  $('amount').onpaste = e => {
+    const text = ((e.clipboardData || window.clipboardData)?.getData('text') || '').trim();
+    if (/^[−-]/.test(text)) {
+      const isExp = document.querySelector('input[name=nature]:checked')?.value === 'output';
+      const cleaned = text.replace(/^[−-]+/, '').replace(/,/g, '');
+      if (cleaned && !Number.isNaN(Number(cleaned))) {
+        e.preventDefault();
+        if (isExp) setNegExp(true);
+        $('amount').value = cleaned;
+      }
+    }
+  };
   $('category').onchange = async e => {
     if (e.target.value !== '__new') return;
     const n = prompt('New category name');
@@ -1443,10 +1508,13 @@ function bind() {
   };
   $('txform').onsubmit = async e => {
     e.preventDefault();
-    const cat = $('category').value, amt = parseFloat($('amount').value);
+    const cat = $('category').value, rawAmt = parseFloat($('amount').value);
+    const type = document.querySelector('input[name=nature]:checked').value;
     if (cat === '__new' || !cat) return toast('Choose a category', true);
-    if (!(amt > 0)) return toast('Enter an amount', true);
-    const data = { date: $('date').value, type: document.querySelector('input[name=nature]:checked').value, cat, amt, note: $('note').value.trim() };
+    if (!(Math.abs(rawAmt) > 0)) return toast('Enter an amount', true);
+    if (type === 'input' && rawAmt < 0) return toast('Income must be a positive amount', true);
+    const amt = type === 'output' && (negExp || rawAmt < 0) ? -Math.abs(rawAmt) : Math.abs(rawAmt);
+    const data = { date: $('date').value, type, cat, amt, note: $('note').value.trim() };
     $('saveTx').disabled = true; loading(true);
     try {
       if (editing) {

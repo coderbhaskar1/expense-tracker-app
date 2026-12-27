@@ -154,8 +154,19 @@ dialog::backdrop{background:rgba(2,6,23,.5)}
 .sheet-h{display:flex;justify-content:space-between;align-items:center}
 @keyframes up{from{transform:translateY(40px);opacity:0}}
 @media(min-width:600px){dialog{margin:auto}.sheet{border-radius:22px}}
-.amount-input{font-size:2.2rem;font-weight:700;text-align:center;border:0;background:transparent;letter-spacing:-.02em;padding:6px}
+.amt-wrap{position:relative;display:flex;align-items:center;justify-content:center;border-radius:14px;border:1px solid transparent;transition:background .15s,border-color .15s}
+.amt-wrap.neg{background:color-mix(in srgb,var(--out) 8%,transparent);border-color:color-mix(in srgb,var(--out) 28%,transparent)}
+.amt-sign{position:absolute;left:14px;font-size:1.9rem;font-weight:700;line-height:1;color:var(--out);pointer-events:none;user-select:none}
+.amount-input{font-size:2.2rem;font-weight:700;text-align:center;border:0;background:transparent;letter-spacing:-.02em;padding:6px 36px}
+.amt-wrap.neg .amount-input{color:var(--out)}
 .amount-input:focus{box-shadow:none}
+.neg-exp-box{display:grid;justify-items:center;gap:5px;margin-top:-4px}
+.neg-toggle{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border:1px solid var(--line);border-radius:99px;background:var(--bg);color:var(--mute);font-size:.8rem;font-weight:600;cursor:pointer;transition:.15s}
+.neg-toggle:hover{color:var(--ink);border-color:var(--out)}
+.neg-toggle.active{background:color-mix(in srgb,var(--out) 14%,transparent);border-color:var(--out);color:var(--out)}
+.neg-ico{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--line);color:var(--ink);font-size:.9rem;font-weight:700;line-height:1}
+.neg-toggle.active .neg-ico{background:var(--out);color:#fff}
+.neg-hint{font-size:.74rem;text-align:center}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 
 /* login */
