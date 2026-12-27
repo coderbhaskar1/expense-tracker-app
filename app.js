@@ -38,7 +38,7 @@ const state = {
   token: null, exp: 0, sheetId: null, gids: {}, email: localStorage.lastEmail || '',
   cats: [], txs: [], imports: [], month: ym(new Date()), view: 'overview', pieType: 'output',
   cmpA: null, cmpB: null, selecting: false, sel: new Set(),
-  filterCat: '', groupBy: 'date', sortAsc: false, collapsedGroups: new Set(), catsOpen: false, impSel: new Set(), pieFocus: null,
+  filterCat: '', groupBy: 'date', sortAsc: false, collapsedGroups: new Set(), catsOpen: false, impSel: new Set(), pieFocus: null, catTxCat: null, catTxSort: 'date',
   aiMode: 'single', aiFrom: null, aiTo: null, aiBusy: false, aiCache: new Map(),
   isAdmin: false, geminiAllowed: false, geminiConfigured: false, persisted: false, sessionExp: 0, admin: null,
   serverCaps: { persistent: false, allowlistConfigured: false, allowlistEnvDisabled: false, geminiConfigured: false }
@@ -755,6 +755,7 @@ function renderAnalytics() {
   })));
   renderAiCard();
   if ($('pieDialog').open) renderPieModal();
+  if ($('catTxDialog').open) renderCatTxModal();
 }
 
 /* ---------- Gemini AI Analysis ---------- */
@@ -1073,7 +1074,7 @@ function renderPieModal() {
         <text x="60" y="64" class="d-val">${esc(centerVal)}</text>
         <text x="60" y="75" class="d-pct">${esc(centerPct)}</text>
       </svg>
-      <p class="muted small center">${focused ? 'Tap the highlighted category again to hide transactions' : 'Tap any slice or category to see its transactions'}</p>
+      <p class="muted small center">${focused ? 'Tap the highlighted slice again to show total' : 'Tap a slice to highlight · Tap a category to view transactions'}</p>
     </div>
     <div class="top-callout">
       <div><span class="dot" style="background:${colorFor(top.cat)};margin-right:6px"></span>Largest ${label.toLowerCase()}: <b>${esc(top.cat)}</b> — <b>${fmt(top.val)}</b>${topPct !== null ? ` (${topPct}%)` : ''}</div>
@@ -1089,31 +1090,73 @@ function renderPieModal() {
       <ul class="contrib-list">${items.map((x, idx) => {
         const pct = total > 0 ? (x.val / total * 100) : null;
         const barW = posTotal > 0 && x.val > 0 ? Math.min(100, (x.val / posTotal * 100)) : 0;
-        const isHi = state.pieFocus === x.cat;
-        const hi = isHi ? 'hi' : '';
-        const catTxs = isHi ? [...x.txs].sort((a, b) => b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0)) : [];
-        return `<li class="${hi}" data-pcat="${esc(x.cat)}">
-          <div class="contrib-h" role="button" tabindex="0" aria-expanded="${isHi}">
-            <svg class="grp-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        const hi = state.pieFocus === x.cat ? 'hi' : '';
+        return `<li class="${hi}" data-open-cat="${esc(x.cat)}" role="button" tabindex="0" aria-label="View ${esc(x.cat)} transactions">
+          <div class="contrib-h">
             <span class="dot" style="background:${colorFor(x.cat)}"></span>
             <b>${idx + 1}. ${esc(x.cat)}</b>
             <span class="cnt">${x.count} tx</span>
             <span class="val">${fmt(x.val)}</span>
             <span class="pct">${pct !== null ? pct.toFixed(1) + '%' : '—'}</span>
+            <span class="chev">›</span>
           </div>
           <div class="contrib-bar"><i style="width:${barW.toFixed(2)}%;background:${colorFor(x.cat)}"></i></div>
-          ${isHi ? `<ul class="pie-tx-list">${catTxs.map(t => {
-            const inc = t.type === 'input';
-            const desc = t.note || (inc ? 'Income' : (t.amt < 0 ? 'Expense adjustment' : 'Expense'));
-            return `<li class="pie-tx" data-ptx="${esc(t.id)}" role="button" tabindex="0" aria-label="Edit transaction">
-              <div class="pie-tx-main"><b>${esc(desc)}</b><small>${esc(shortDate(t.date))}</small></div>
-              <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : ''}${fmt(t.amt)}</span>
-              <span class="chev">›</span>
-            </li>`;
-          }).join('')}</ul>` : ''}
         </li>`;
       }).join('')}</ul>
     </div>`;
+}
+function openCatTxModal(cat) {
+  state.catTxCat = cat;
+  state.catTxSort = 'date';
+  renderCatTxModal();
+  $('catTxDialog').showModal();
+}
+function renderCatTxModal() {
+  const m = state.month, type = state.pieType, cat = state.catTxCat;
+  if (!cat) return;
+  const label = type === 'input' ? 'Income' : 'Expense';
+  const monthList = monthTx(m).filter(t => t.type === type);
+  const monthTotal = monthList.reduce((a, t) => a + t.amt, 0);
+  const txs = monthList.filter(t => t.cat === cat);
+  $('catTxDot').style.background = colorFor(cat);
+  $('catTxTitle').textContent = cat;
+  $('catTxSub').textContent = `${monthName(m)} · ${label} · ${txs.length} transaction${txs.length === 1 ? '' : 's'}`;
+  if (!txs.length) {
+    $('catTxBody').innerHTML = `<p class="empty">No ${label.toLowerCase()} transactions in ${esc(cat)} for ${esc(monthName(m))}.</p>`;
+    return;
+  }
+  const catTotal = txs.reduce((a, t) => a + t.amt, 0);
+  const share = monthTotal > 0 ? (catTotal / monthTotal * 100).toFixed(1) + '%' : '—';
+  const avg = catTotal / txs.length;
+  const sorted = [...txs].sort((a, b) => state.catTxSort === 'max'
+    ? (b.amt - a.amt) || b.date.localeCompare(a.date)
+    : b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0));
+  const inc = type === 'input';
+  $('catTxBody').innerHTML = `
+    <div class="cat-tx-stats">
+      <div class="cat-tx-stat"><span>Total</span><b class="${inc ? 'in' : 'out'}">${inc ? '+' : ''}${fmt(catTotal)}</b></div>
+      <div class="cat-tx-stat"><span>Of month</span><b>${share}</b></div>
+      <div class="cat-tx-stat"><span>Avg / tx</span><b>${fmt(avg)}</b></div>
+    </div>
+    <div class="cat-tx-bar">
+      <h4>Transactions</h4>
+      <span class="seg sm" id="catTxSortSeg">
+        <label><input type="radio" name="catTxSort" value="date" ${state.catTxSort === 'date' ? 'checked' : ''}><span>Newest</span></label>
+        <label><input type="radio" name="catTxSort" value="max" ${state.catTxSort === 'max' ? 'checked' : ''}><span>Highest</span></label>
+      </span>
+    </div>
+    <ul class="cat-tx-list">${sorted.map(t => {
+      const d = new Date(t.date + 'T00:00');
+      const day = d.getDate(), mon = d.toLocaleDateString(undefined, { month: 'short' });
+      const wd = d.toLocaleDateString(undefined, { weekday: 'short' });
+      const desc = t.note || (inc ? 'Income' : (t.amt < 0 ? 'Expense adjustment' : 'Expense'));
+      return `<li class="cat-tx-item" data-ctx="${esc(t.id)}" role="button" tabindex="0" aria-label="Edit transaction">
+        <div class="cat-tx-date">${day}<span>${esc(mon)}</span></div>
+        <div class="cat-tx-main"><b>${esc(desc)}</b><small>${esc(wd)}, ${esc(shortDate(t.date))}</small></div>
+        <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : ''}${fmt(t.amt)}</span>
+        <span class="chev">›</span>
+      </li>`;
+    }).join('')}</ul>`;
 }
 function renderCompare() {
   if (!state.cmpB) { state.cmpB = state.month; state.cmpA = shiftMonth(state.month, -12); }
@@ -1494,29 +1537,36 @@ function bind() {
     renderAnalytics();
   };
   const handlePieBodyAction = e => {
-    const txEl = e.target.closest('[data-ptx]');
-    if (txEl) {
-      const t = state.txs.find(x => x.id === txEl.dataset.ptx);
-      if (t) openTx(t);
-      return;
-    }
-    if (e.target.closest('.pie-tx-list')) return;
+    const openCat = e.target.closest('[data-open-cat]');
+    if (openCat) { openCatTxModal(openCat.dataset.openCat); return; }
     const el = e.target.closest('[data-pcat]');
     if (!el) return;
     const cat = el.dataset.pcat;
-    const fromChart = !el.closest('.contrib-list');
-    const prevScroll = $('pieDlgBody').scrollTop;
     state.pieFocus = state.pieFocus === cat ? null : cat;
     renderPieModal();
-    $('pieDlgBody').scrollTop = prevScroll;
-    if (fromChart && state.pieFocus) {
-      const activeLi = $('pieDlgBody').querySelector('.contrib-list li.hi');
-      if (activeLi) activeLi.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
   };
   $('pieDlgBody').onclick = handlePieBodyAction;
   $('pieDlgBody').onkeydown = e => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handlePieBodyAction(e); }
+  };
+  $('closeCatTxDlg').onclick = () => $('catTxDialog').close();
+  $('catTxDialog').onclick = e => { if (e.target === $('catTxDialog')) $('catTxDialog').close(); };
+  const handleCatTxAction = e => {
+    const item = e.target.closest('[data-ctx]');
+    if (!item) return;
+    const t = state.txs.find(x => x.id === item.dataset.ctx);
+    if (t) openTx(t);
+  };
+  $('catTxBody').onclick = handleCatTxAction;
+  $('catTxBody').onkeydown = e => {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleCatTxAction(e); }
+  };
+  $('catTxBody').onchange = e => {
+    if (e.target.name === 'catTxSort') {
+      state.catTxSort = e.target.value;
+      renderCatTxModal();
+    }
   };
   $('hist').onclick = e => { const c = e.target.closest('[data-month]'); if (c) setMonth(c.dataset.month); };
   $('cmpA').onchange = e => { if (validMonth(e.target.value)) { state.cmpA = e.target.value; renderCompare(); } };
