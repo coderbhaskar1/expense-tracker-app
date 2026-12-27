@@ -303,8 +303,10 @@ body.selecting #toast{bottom:calc(190px + env(safe-area-inset-bottom))}
 .contrib-stack span{display:block;height:100%;min-width:3px;cursor:pointer;transition:opacity .18s}
 .contrib-stack span.dim{opacity:.3}
 .contrib-list{list-style:none;padding:0;display:grid;gap:8px}
-.contrib-list li{padding:9px 10px;border:1px solid var(--line);border-radius:12px;display:grid;gap:6px;cursor:pointer;transition:border-color .15s,background .15s}
-.contrib-list li.hi{border-color:var(--pri);background:color-mix(in srgb,var(--pri) 8%,transparent)}
+.contrib-list>li{padding:9px 10px;border:1px solid var(--line);border-radius:12px;display:grid;gap:6px;cursor:pointer;transition:border-color .15s,background .15s}
+.contrib-list>li.hi{border-color:var(--pri);background:color-mix(in srgb,var(--pri) 8%,transparent)}
+.contrib-list>li .grp-chev{transform:rotate(-90deg)}
+.contrib-list>li.hi .grp-chev{transform:rotate(0deg);color:var(--pri)}
 .contrib-h{display:flex;align-items:center;gap:8px;font-size:.88rem}
 .contrib-h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .contrib-h .cnt{color:var(--mute);font-size:.76rem;white-space:nowrap}
@@ -312,6 +314,14 @@ body.selecting #toast{bottom:calc(190px + env(safe-area-inset-bottom))}
 .contrib-h .pct{color:var(--pri);font-weight:700;font-variant-numeric:tabular-nums;min-width:44px;text-align:right;font-size:.82rem}
 .contrib-bar{height:6px;border-radius:99px;background:var(--line);overflow:hidden}
 .contrib-bar i{display:block;height:100%;border-radius:99px}
+.pie-tx-list{list-style:none;padding:6px 0 0;margin:4px 0 0;border-top:1px solid var(--line);display:grid;gap:2px;cursor:default}
+.pie-tx-list .pie-tx{border:0;border-radius:9px;padding:7px 8px;display:flex;align-items:center;gap:10px;cursor:pointer;background:transparent}
+.pie-tx-list .pie-tx:hover{background:var(--card)}
+.pie-tx-main{flex:1;min-width:0;display:grid;gap:1px}
+.pie-tx-main b{font-size:.84rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pie-tx-main small{font-size:.74rem;color:var(--mute)}
+.pie-tx .amt{font-size:.86rem}
+.pie-tx .chev{color:var(--mute);opacity:.5;font-size:1rem}
 
 /* import history */
 .imp-hist-list{list-style:none;padding:0}

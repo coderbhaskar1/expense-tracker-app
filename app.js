@@ -1036,8 +1036,8 @@ function renderPieModal() {
   $('pieDlgSub').textContent = monthName(m);
   const map = new Map();
   for (const t of list) {
-    const cur = map.get(t.cat) || { cat: t.cat, val: 0, count: 0 };
-    cur.val += t.amt; cur.count++; map.set(t.cat, cur);
+    const cur = map.get(t.cat) || { cat: t.cat, val: 0, count: 0, txs: [] };
+    cur.val += t.amt; cur.count++; cur.txs.push(t); map.set(t.cat, cur);
   }
   const items = [...map.values()].sort((a, b) => b.val - a.val);
   const total = items.reduce((a, x) => a + x.val, 0);
@@ -1073,7 +1073,7 @@ function renderPieModal() {
         <text x="60" y="64" class="d-val">${esc(centerVal)}</text>
         <text x="60" y="75" class="d-pct">${esc(centerPct)}</text>
       </svg>
-      <p class="muted small center">${focused ? 'Tap the highlighted slice again to show total' : 'Tap any slice or category to inspect'}</p>
+      <p class="muted small center">${focused ? 'Tap the highlighted category again to hide transactions' : 'Tap any slice or category to see its transactions'}</p>
     </div>
     <div class="top-callout">
       <div><span class="dot" style="background:${colorFor(top.cat)};margin-right:6px"></span>Largest ${label.toLowerCase()}: <b>${esc(top.cat)}</b> — <b>${fmt(top.val)}</b>${topPct !== null ? ` (${topPct}%)` : ''}</div>
@@ -1089,9 +1089,12 @@ function renderPieModal() {
       <ul class="contrib-list">${items.map((x, idx) => {
         const pct = total > 0 ? (x.val / total * 100) : null;
         const barW = posTotal > 0 && x.val > 0 ? Math.min(100, (x.val / posTotal * 100)) : 0;
-        const hi = state.pieFocus === x.cat ? 'hi' : '';
+        const isHi = state.pieFocus === x.cat;
+        const hi = isHi ? 'hi' : '';
+        const catTxs = isHi ? [...x.txs].sort((a, b) => b.date.localeCompare(a.date) || (b.row || 0) - (a.row || 0)) : [];
         return `<li class="${hi}" data-pcat="${esc(x.cat)}">
-          <div class="contrib-h">
+          <div class="contrib-h" role="button" tabindex="0" aria-expanded="${isHi}">
+            <svg class="grp-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             <span class="dot" style="background:${colorFor(x.cat)}"></span>
             <b>${idx + 1}. ${esc(x.cat)}</b>
             <span class="cnt">${x.count} tx</span>
@@ -1099,6 +1102,15 @@ function renderPieModal() {
             <span class="pct">${pct !== null ? pct.toFixed(1) + '%' : '—'}</span>
           </div>
           <div class="contrib-bar"><i style="width:${barW.toFixed(2)}%;background:${colorFor(x.cat)}"></i></div>
+          ${isHi ? `<ul class="pie-tx-list">${catTxs.map(t => {
+            const inc = t.type === 'input';
+            const desc = t.note || (inc ? 'Income' : (t.amt < 0 ? 'Expense adjustment' : 'Expense'));
+            return `<li class="pie-tx" data-ptx="${esc(t.id)}" role="button" tabindex="0" aria-label="Edit transaction">
+              <div class="pie-tx-main"><b>${esc(desc)}</b><small>${esc(shortDate(t.date))}</small></div>
+              <span class="amt ${inc ? 'in' : 'out'}">${inc ? '+' : ''}${fmt(t.amt)}</span>
+              <span class="chev">›</span>
+            </li>`;
+          }).join('')}</ul>` : ''}
         </li>`;
       }).join('')}</ul>
     </div>`;
@@ -1481,12 +1493,30 @@ function bind() {
     if (mainRadio) mainRadio.checked = true;
     renderAnalytics();
   };
-  $('pieDlgBody').onclick = e => {
+  const handlePieBodyAction = e => {
+    const txEl = e.target.closest('[data-ptx]');
+    if (txEl) {
+      const t = state.txs.find(x => x.id === txEl.dataset.ptx);
+      if (t) openTx(t);
+      return;
+    }
+    if (e.target.closest('.pie-tx-list')) return;
     const el = e.target.closest('[data-pcat]');
     if (!el) return;
     const cat = el.dataset.pcat;
+    const fromChart = !el.closest('.contrib-list');
+    const prevScroll = $('pieDlgBody').scrollTop;
     state.pieFocus = state.pieFocus === cat ? null : cat;
     renderPieModal();
+    $('pieDlgBody').scrollTop = prevScroll;
+    if (fromChart && state.pieFocus) {
+      const activeLi = $('pieDlgBody').querySelector('.contrib-list li.hi');
+      if (activeLi) activeLi.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+  $('pieDlgBody').onclick = handlePieBodyAction;
+  $('pieDlgBody').onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handlePieBodyAction(e); }
   };
   $('hist').onclick = e => { const c = e.target.closest('[data-month]'); if (c) setMonth(c.dataset.month); };
   $('cmpA').onchange = e => { if (validMonth(e.target.value)) { state.cmpA = e.target.value; renderCompare(); } };
